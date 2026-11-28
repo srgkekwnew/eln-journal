@@ -35,8 +35,13 @@ export function getSupabase(): SupabaseClient {
         // Сессия хранится SDK и восстанавливается после перезагрузки страницы.
         persistSession: true,
         autoRefreshToken: true,
-        // Вход только по паролю: разбор токена из URL не нужен.
-        detectSessionInUrl: false,
+        // После подтверждения почты и возврата из Google Supabase присылает
+        // токены в URL. Без этого флага SDK их не разберёт, и App останется
+        // на экране входа, хотя пользователь уже авторизован.
+        detectSessionInUrl: true,
+        // Implicit выбран намеренно: ссылку из письма можно открыть на другом
+        // устройстве (PKCE требует, чтобы проверочный код был в том же браузере).
+        flowType: 'implicit',
       },
     });
   }

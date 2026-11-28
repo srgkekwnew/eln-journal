@@ -30,7 +30,8 @@
 
 **Авторизация и данные**
 
-- Настоящий вход через **Supabase Auth**: только почта и пароль, понятные ошибки, автоматическое восстановление сессии после перезагрузки, выход через `signOut`.
+- Настоящий вход через **Supabase Auth**: вкладки «Вход» и «Регистрация», подтверждение почты письмом, вход через **Google OAuth**, понятные ошибки, автоматическое восстановление сессии после перезагрузки и после возврата с почты/Google, выход через `signOut`.
+- Регистрация: `supabase.auth.signUp` с `emailRedirectTo` на текущий сайт; пароль — минимум 8 символов; при включённом Confirm email показывается «Проверьте вашу почту для подтверждения аккаунта».
 - Записи — в PostgreSQL Supabase: `experiments`, `reagents`, `products`. У каждой строки `user_id`, доступ ограничен политиками **RLS**.
 - Файлы — в приватном бакете **Supabase Storage** `attachments`, метаданные — в таблице `attachments`. Файл ≤ 25 МБ; два независимых списка — «Файлы эксперимента» и «Анализ продукта».
 - Вложения доступны после первого сохранения записи: у черновика ещё нет `experiment_id`.
@@ -71,7 +72,7 @@ pnpm test
 
 ## E2E-тесты (Playwright)
 
-Основной сценарий — вход → создание опыта с реагентом → появление записи в списке слева → удаление — проверяет браузерный smoke-тест [`e2e/smoke.spec.ts`](./e2e/smoke.spec.ts). Настройка лежит в [`playwright.config.ts`](./playwright.config.ts): тесты идут в Chromium, `baseURL` — `http://localhost:4173`, а `webServer` сам поднимает собранную версию через `vite preview` на порту 4173 (то же, что `pnpm preview`).
+Основной сценарий — вход по паролю → создание опыта с реагентом → появление записи в списке слева → удаление — проверяет браузерный smoke-тест [`e2e/smoke.spec.ts`](./e2e/smoke.spec.ts). Регистрация с письмом и Google OAuth в E2E не автоматизированы: их проверяют вручную по [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md), §11.7. Настройка лежит в [`playwright.config.ts`](./playwright.config.ts): тесты идут в Chromium, `baseURL` — `http://localhost:4173`, а `webServer` сам поднимает собранную версию через `vite preview` на порту 4173 (то же, что `pnpm preview`).
 
 Нужны заполненный `.env.local` (адрес и ключ Supabase встраиваются в сборку) и тестовый пользователь `anna@example.test` / `Test1234!` в Supabase — см. [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md), §6. Другие учётные данные можно передать через переменные `E2E_EMAIL` и `E2E_PASSWORD`.
 
@@ -103,14 +104,15 @@ pnpm e2e
 
 1. Создайте проект Supabase и примените SQL-скрипты по порядку: [`supabase/01_schema.sql`](./supabase/01_schema.sql) → [`supabase/02_rls.sql`](./supabase/02_rls.sql) → [`supabase/03_storage.sql`](./supabase/03_storage.sql). Подробная инструкция — в [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md).
 2. Создайте пользователей в **Authentication → Users** (например, `anna@example.test` / `Test1234!`) с включённым **Auto Confirm User**.
-3. Скопируйте `.env.example` в `.env.local` и заполните:
+3. Настройте вход: **Authentication → URL Configuration** (Site URL и Redirect URLs) и **Authentication → Sign In / Providers** (Email с Confirm email, Google с Client ID/Secret). Пошаговая инструкция — в [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md), §11.
+4. Скопируйте `.env.example` в `.env.local` и заполните:
 
 ```dotenv
 VITE_SUPABASE_URL=https://<project>.supabase.co
 VITE_SUPABASE_ANON_KEY=<publishable key>
 ```
 
-4. Перезапустите dev-сервер: Vite читает `.env.local` только при старте.
+5. Перезапустите dev-сервер: Vite читает `.env.local` только при старте.
 
 Публичный ключ попадает в бандл — это нормально. Доступ к данным ограничивают RLS-политики; секретный ключ (`sb_secret_...` / `service_role`) в браузер не кладётся.
 
@@ -231,5 +233,5 @@ src/components/ReagentTable.test.tsx
 - RLS включён на всех четырёх таблицах; роли `anon` данные недоступны.
 - Публичный ключ Supabase находится в клиентском бандле — это штатный режим.
 - Без сети журнал не загружается и не сохраняется; офлайн-режима нет.
-- Регистрация, сброс пароля, OAuth и роли в v1 не реализованы.
+- Регистрация и Google OAuth реализованы; сброс пароля, OTP-код и роли — вне v1.
 - Старые данные из `localStorage`/`IndexedDB` автоматически не переносятся.

@@ -2,7 +2,7 @@
 
 > Документ описывает **фактическую** реализацию версии v1 + Supabase (этап F). Требования — в [`PRD.md`](./PRD.md), оформление — в [`DESIGN.md`](./DESIGN.md), правила работы агента — в [`AGENTS.md`](./AGENTS.md), подключение базы — в [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md).
 
-Версия документа: 28.11.2026. Соответствует состоянию кода: **152 теста проходят**, `tsc --noEmit` без ошибок, `vite build` собирается.
+Версия документа: 28.11.2026. Соответствует состоянию кода: **176 тестов проходят**, `tsc --noEmit` без ошибок, `vite build` собирается.
 
 ---
 
@@ -51,6 +51,7 @@
 | `session` | текущий пользователь Supabase (`userId`, `email`, `name`) или `null` |
 | `authReady` | проверка сессии завершена; до этого показывается экран «Проверяю сессию…» |
 | `configError` | не заполнены `VITE_SUPABASE_*`; показывается инструкция вместо экрана входа |
+| `authError` | ошибка возврата с почты/Google (истёкшая ссылка, отказ провайдера); показывается на экране входа |
 | `experiments` | загруженные записи текущего пользователя |
 | `loading` | идёт загрузка списка из Supabase |
 | `saving` | идёт сохранение/удаление/дублирование; блокирует кнопки |
@@ -254,7 +255,7 @@ VITE_SUPABASE_URL=https://<project>.supabase.co
 VITE_SUPABASE_ANON_KEY=<publishable key>
 ```
 
-Клиент создаётся лениво через `getSupabase()`. Настройки Auth: `persistSession: true`, `autoRefreshToken: true`, `detectSessionInUrl: false`. Если переменные не заполнены, `App` показывает экран с инструкцией, а не белый экран.
+Клиент создаётся лениво через `getSupabase()`. Настройки Auth: `persistSession: true`, `autoRefreshToken: true`, `detectSessionInUrl: true`, `flowType: 'implicit'`. Если переменные не заполнены, `App` показывает экран с инструкцией, а не белый экран.
 
 Публичный ключ попадает в JS-бандл. Секретный ключ (`sb_secret_...` / `service_role`) в браузер не кладётся: он обходит RLS.
 
@@ -375,32 +376,62 @@ supabase
 
 ## 7. Авторизация
 
-### 7.1. Вход
+### 7.1. Вход и регистрация
 
-Экран [`LoginScreen.tsx`](./src/components/LoginScreen.tsx) содержит брендинг LabProb (логотип и подзаголовок «Электронный лабораторный журнал») и только почту и пароль. Он вызывает `signIn(email, password)`:
+Экран [`LoginScreen.tsx`](./src/components/LoginScreen.tsx) содержит брендинг LabProb (логотип и подзаголовок «Электронный лабораторный журнал»), две вкладки — **«Вход»** и **«Регистрация»** — и общую кнопку **«Войти через Google»**.
+
+- **Вход** вызывает `signIn(email, password)` → `supabase.auth.signInWithPassword`.
+- **Регистрация** вызывает `signUp(email, password)` → `supabase.auth.signUp({ email, password, options: { emailRedirectTo } })`. Если `Confirm email` включён, Supabase возвращает пользователя без сессии, и экран показывает «Проверьте вашу почту для подтверждения аккаунта». Если подтверждение выключено, `data.session` уже есть — приложение сразу пускает в журнал.
+- Пароль при регистрации — не короче 8 символов (`validateNewPassword`), при входе длина не ограничивается, чтобы старые пароли продолжали работать.
+- `Session` приложения — `{ userId, email, name }`; `toSession` берёт `user.id`, `user.email` и имя из `user_metadata` (или email).
+- `mapAuthError` переводит ошибки в русский текст: неверные данные, неподтверждённая почта, существующий аккаунт, короткий пароль, выключенная регистрация/провайдер, `redirect_uri_mismatch`, отмена Google, истёкшая ссылка, лимит писем, rate limit, отсутствие сети.
+
+### 7.2. Вход через Google
+
+`signInWithGoogle()` вызывает:
 
 ```ts
-supabase.auth.signInWithPassword({ email, password });
+supabase.auth.signInWithOAuth({
+  provider: 'google',
+  options: {
+    redirectTo: getAuthRedirectUrl(),
+    queryParams: { prompt: 'select_account' },
+  },
+});
 ```
 
-`signIn` возвращает `{ session, error }`. `Session` приложения — `{ userId, email, name }`; `toSession` берёт `user.id`, `user.email` и имя из `user_metadata` (или email). Ошибки переводятся в русский текст: неверные данные, неподтверждённая почта, rate limit, отсутствие сети.
+`getAuthRedirectUrl()` собирает адрес из `window.location.origin` и `import.meta.env.BASE_URL`:
 
-### 7.2. Восстановление сессии
+| Среда | `redirectTo` |
+|---|---|
+| Прод | `https://srgkekwnew.github.io/eln-journal/` |
+| Dev | `http://localhost:5173/eln-journal/` |
+| Preview | `http://localhost:4173/eln-journal/` |
+
+`BASE_URL` надёжнее `window.location.pathname`: последний может оказаться `/eln-journal/index.html` или путём будущего маршрута. Адрес возврата должен быть добавлен в Supabase → Authentication → URL Configuration → Redirect URLs, иначе Supabase молча заменит его на Site URL.
+
+Цепочка Google: сайт → Google → `https://<project-ref>.supabase.co/auth/v1/callback` → Supabase → `redirectTo` (GitHub Pages). Поэтому в Google Cloud в **Authorized redirect URIs** указывается callback Supabase, а не адрес сайта.
+
+### 7.3. Восстановление сессии и возврат с почты/Google
 
 При старте `App`:
 
 1. проверяет `isSupabaseConfigured()`;
 2. подписывается на `onAuthChange` (`onAuthStateChange`);
-3. вызывает `getCurrentSession()` (`getSession`);
+3. вызывает `getCurrentSession()`, который сначала ждёт `auth.initialize()`, затем `auth.getSession()`;
 4. после этого показывает экран входа или журнал.
+
+В [`src/supabase.ts`](./src/supabase.ts) включён `detectSessionInUrl: true`, поэтому SDK сам разбирает токены из URL после письма или Google и сохраняет сессию. `App` получает `SIGNED_IN` через подписку, а `getCurrentSession` подстраховывает, если событие пришло раньше. `authReady` до завершения инициализации показывает «Проверяю сессию…».
+
+Если возврат пришёл с ошибкой (истёкшая ссылка, отказ Google, неверный redirect URI), `initialize()` возвращает ошибку, `getCurrentSession` очищает параметры из адресной строки и передаёт текст в `App`; экран входа показывает его в красном баннере. Поток `implicit` выбран намеренно: ссылку из письма можно открыть на другом устройстве, тогда как PKCE требует того же браузера.
 
 Supabase-js сам хранит сессию и обновляет токен (`persistSession: true`, `autoRefreshToken: true`), поэтому после F5 вход сохраняется. Своих ключей `eln.v1.session` / `eln.v1.user` приложение не пишет; старые mock-ключи удаляются при старте.
 
-### 7.3. Выход
+### 7.4. Выход
 
 `signOut()` вызывает `supabase.auth.signOut()`. Подписка `onAuthChange` получает `SIGNED_OUT`, очищает `session`, `experiments`, `draft`, `dirty` и `errors`. Перед выходом при несохранённых правках спрашивается подтверждение.
 
-### 7.4. Авторизация данных
+### 7.5. Авторизация данных
 
 Аутентификацию обеспечивает Supabase Auth, авторизацию — RLS:
 
@@ -491,14 +522,14 @@ sequenceDiagram
 - **Нужна сеть.** Без Supabase журнал не загружается, сохранение и файлы недоступны. Офлайн-кэша и очереди нет.
 - **Free-план Supabase может «уснуть».** После простоя проект нужно разбудить в Dashboard; данные не теряются.
 - **Нет автоматической миграции** старых данных из `localStorage`/`IndexedDB`. Ключи прошлой версии не читаются; mock-ключи чистятся.
-- **Нет регистрации, сброса пароля, подтверждения почты и OAuth** в интерфейсе: пользователей создают в Supabase Dashboard (или это делает администратор проекта).
+- **Нет сброса пароля, OTP-кода и ролей** в интерфейсе: восстановление пароля и приглашения делаются в Supabase Dashboard.
 - **Нет realtime и совместной работы.** Два браузера увидят изменения только после перезагрузки/повторной загрузки списка.
 - **Нет транзакции на всё сохранение.** Родитель и дочерние строки пишутся последовательными запросами; при сбое возможна частично обновлённая запись. Компенсация есть только для создания.
 - **Вложения — после первого сохранения** (см. §6.2).
 - **Файлы ≤ 25 МБ**, суммарный объём ограничен квотой проекта Supabase.
 - **Структуры только показываются** для соединений PubChem; рисования и загрузки структур из файлов нет.
 - **Стехиометрия 1:1**, коэффициенты уравнения не учитываются.
-- **Нет E2E-тестов** в реальном браузере; Vitest покрывает чистые модули, маппинг, авторизацию с моками и часть рендера.
+- **E2E-smoke есть, но OAuth и почта в нём не автоматизированы:** Playwright проверяет вход по паролю и CRUD; регистрацию, письмо и Google проходят вручную.
 
 ---
 
@@ -510,7 +541,7 @@ sequenceDiagram
 |---|---|
 | `localStorage` `eln.v1.experiments` | таблицы `experiments`, `reagents`, `products` |
 | `IndexedDB` `eln-files` | бакет `attachments` + таблица `attachments` |
-| mock-вход, три вкладки, сессия в `localStorage` | Supabase Auth, только почта и пароль, сессия SDK |
+| mock-вход, три вкладки, сессия в `localStorage` | Supabase Auth: вход, регистрация с письмом, Google OAuth, сессия SDK |
 | все записи «ничьи» | `user_id` и RLS на каждой таблице |
 | сборка мусора файлов при старте | удаление объектов вместе с записью/файлом |
 | вложения до сохранения | только после первого сохранения |
@@ -518,7 +549,7 @@ sequenceDiagram
 
 ### 10.2. Что осталось за пределами v1
 
-См. §5 PRD: регистрация и сброс пароля, OAuth, роли, realtime, офлайн, импорт старых данных, экспорт, рисование структур, шаблоны и проекты. Эти направления требуют отдельного согласования и сначала правки PRD.
+См. §5 PRD: сброс пароля, OTP-код, роли, realtime, офлайн, импорт старых данных, экспорт, рисование структур, шаблоны и проекты. Эти направления требуют отдельного согласования и сначала правки PRD.
 
 ### 10.3. Мелочи, которые стоит знать
 

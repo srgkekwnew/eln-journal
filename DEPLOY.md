@@ -155,16 +155,23 @@ pull request — но публикация запустится только п�
 
 ---
 
-## Шаг 6. Разрешите адрес сайта в Supabase (по желанию)
+## Шаг 6. Разрешите адрес сайта в Supabase (обязательно для Google и писем)
 
-Вход по паролю работает без этой настройки. Но если в Supabase включено
-подтверждение почты или вы будете добавлять ссылки из писем, укажите новый адрес:
+Вход по паролю работает и без этой настройки. Но **регистрация с подтверждением
+почты и Google OAuth без неё не работают**: Supabase молча заменит адрес возврата
+на Site URL, и после Google можно оказаться на `localhost`.
 
 1. Supabase Dashboard → **Authentication** → **URL Configuration**.
-2. **Site URL:** `https://<логин>.github.io/eln-journal/`.
-3. **Redirect URLs:** добавьте `https://<логин>.github.io/eln-journal/**`.
+2. **Site URL:** `https://srgkekwnew.github.io/eln-journal/`.
+3. **Redirect URLs** — добавьте три адреса:
+   - `https://srgkekwnew.github.io/eln-journal/`
+   - `http://localhost:5173/eln-journal/`
+   - `http://localhost:4173/eln-journal/`
+4. **Save**.
+5. В Google Cloud → **Authorized redirect URIs** укажите не адрес сайта, а callback
+   Supabase: `https://xmkkhgxxuevqtwbzsnlh.supabase.co/auth/v1/callback`.
 
-Иначе письма Supabase будут вести на `localhost`.
+Подробная настройка Email и Google — в [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md), §11.
 
 ---
 
@@ -182,6 +189,10 @@ pull request — но публикация запустится только п�
 | Сайт открылся, но белый экран, в консоли 404 на `/eln-journal/assets/...` | `base` не совпадает с именем репозитория | Шаг 0, поправьте `base` и запушьте |
 | Сайт открылся, но пишет «Не настроено подключение к Supabase» | В сборку попали пустые значения | Проверьте секреты и перезапустите: Actions → Deploy to GitHub Pages → **Run workflow** |
 | Вход не работает, в консоли ошибка Supabase / CORS | Неверный `VITE_SUPABASE_URL` или ключ | Сверьте значения с Dashboard → Settings |
+| После Google вернуло на `localhost`, хотя открыт прод | В Supabase не разрешён прод-адрес или Site URL указывает на localhost | Шаг 6: Site URL и Redirect URLs — прод-адрес; пересоберите сайт после правки кода |
+| Google: `redirect_uri_mismatch` | В Google Cloud указан адрес сайта вместо callback Supabase | Authorized redirect URI: `https://xmkkhgxxuevqtwbzsnlh.supabase.co/auth/v1/callback` |
+| Письмо подтверждения не приходит | Спам, лимит встроенной почты Supabase или неверный шаблон | Проверьте «Спам», Authentication → Logs и шаблон Confirm signup; для реальных пользователей подключите SMTP |
+| После ссылки из письма снова экран входа | Не задеплоена сборка с `detectSessionInUrl` или ссылка истекла | Проверьте деплой; запросите новое письмо |
 | Поиск по CAS не работает, в консоли `TypeError: Failed to fetch` | PubChem недоступен, сеть/блокировщик режет запрос или сервис изменил CORS | Откройте `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/50-78-2/property/MolecularFormula/JSON` в браузере; посмотрите DevTools → Network |
 
 Перезапуск без нового коммита: **Actions** → **Deploy to GitHub Pages** →

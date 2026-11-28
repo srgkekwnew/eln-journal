@@ -1,8 +1,8 @@
-# Подключение Supabase — шаг 1: база данных
+# Подключение Supabase — база, вход и Google OAuth
 
 > **Для кого этот файл.** Для того, кто раньше не работал с Supabase и хочет пройти путь «пустой аккаунт → рабочая база с защитой строк» без магии. Все шаги — руками, через сайт Supabase, с проверкой после каждого этапа.
 
-> **Что делает этот шаг.** Готовит **базу данных**: четыре таблицы, внешние ключи, Row Level Security, приватный бакет Storage и двух тестовых пользователей. Приложение уже подключено к этому проекту: записи и файлы хранятся в Supabase, вход идёт через Supabase Auth. Инструкция ниже остаётся актуальной для нового проекта или для повторной проверки.
+> **Что делает этот шаг.** Готовит **базу данных**: четыре таблицы, внешние ключи, Row Level Security, приватный бакет Storage и двух тестовых пользователей. Там же — настройка **регистрации с подтверждением почты и входа через Google** (§11). Приложение уже подключено к этому проекту: записи и файлы хранятся в Supabase, вход идёт через Supabase Auth. Инструкция остаётся актуальной для нового проекта или для повторной проверки.
 
 ---
 
@@ -17,7 +17,7 @@
 | [`.env.local`](./.env.local) | Ваши реальные значения (в git не попадает) |
 | `SUPABASE_SETUP.md` | Этот файл |
 
-Дальше по порядку: создать проект → узнать адрес и ключ → прописать их в `.env.local` → применить SQL → создать двух пользователей → проверить, что RLS разделяет данные.
+Дальше по порядку: создать проект → узнать адрес и ключ → прописать их в `.env.local` → применить SQL → создать двух пользователей → проверить, что RLS разделяет данные → настроить Email и Google (§11).
 
 ---
 
@@ -230,7 +230,7 @@ VITE_SUPABASE_ANON_KEY=sb_publishable_xxxxxxxxxxxxxxxxxxxx
 | Поле | Значение |
 |---|---|
 | **Email** | `anna@example.test` |
-| **Password** | `Test1234!` (минимум 6 символов — это требование Supabase по умолчанию) |
+| **Password** | `Test1234!` (9 символов; в проекте стоит минимум 8) |
 | **Auto Confirm User** | **включить** (переключатель должен быть активен) |
 
 Почему важен **Auto Confirm User**: без него пользователь создаётся неподтверждённым, и вход вернёт ошибку *«Email not confirmed»*. Письмо с подтверждением на `example.test` не придёт никогда.
@@ -244,7 +244,7 @@ VITE_SUPABASE_ANON_KEY=sb_publishable_xxxxxxxxxxxxxxxxxxxx
 | `anna@example.test` | `Test1234!` | первый пользователь |
 | `boris@example.test` | `Test1234!` | второй, для проверки изоляции |
 
-**Шаг 6 (важно для будущих проверок).** Отключите подтверждение почты, чтобы регистрация через приложение не упиралась в письмо: **Authentication → Sign In / Providers → Email** → выключите **Confirm email** → **Save**. Название пункта в разных версиях дашборда слегка отличается — ищите слова *Confirm email*.
+**Шаг 6 (важно для регистрации).** Оставьте подтверждение почты **включённым**: **Authentication → Sign In / Providers → Email** → **Confirm email** должен быть **включён** → **Save**. Именно в этом режиме приложение показывает «Проверьте вашу почту для подтверждения аккаунта». Если подтверждение выключить, `signUp` сразу вернёт сессию и человек попадёт в журнал без письма. Подробная настройка Email и Google — в §11.
 
 **Шаг 7. Скопируйте UUID обоих пользователей.** В таблице Users есть колонка **UID** (или откройте пользователя — там будет `id`). Они понадобятся в §7, чтобы «примерить» роль пользователя. UUID выглядит так: `3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b`.
 
@@ -389,8 +389,13 @@ where title in ('Синтез аспирина (Анна)', 'Опыт Борис
 | `supabaseUrl is required` | `.env.local` пуст или dev-сервер не перезапущен | заполнить файл, `Ctrl+C`, снова `.\run.cmd dev` |
 | Вход: `Email not confirmed` | у пользователя не включён **Auto Confirm User** | удалить пользователя и создать заново с включённым переключателем, либо подтвердить вручную в карточке пользователя |
 | Вход: `Invalid login credentials` | нет такого пользователя или неверный пароль | сверить email/пароль в Authentication → Users |
-| `Password should be at least 6 characters` | слишком короткий пароль | взять пароль от 6 символов, лучше 8+ |
-| Вход: `Email rate limit exceeded` | Free-план ограничивает отправку писем | отключить **Confirm email** (§6, шаг 6) |
+| `Password should be at least 8 characters` | слишком короткий пароль | взять пароль от 8 символов |
+| Вход: `Email rate limit exceeded` | встроенный почтовый сервис Supabase ограничивает отправку | подождать (обычно до часа), проверить Authentication → Logs; для реальных пользователей подключить SMTP (§11.6) |
+| `redirect_uri_mismatch` в Google | в Google Cloud указан не тот redirect URI | вставить ровно `https://xmkkhgxxuevqtwbzsnlh.supabase.co/auth/v1/callback`, без слэша и без пути сайта (§11.4) |
+| `Provider is not enabled` | провайдер Google выключен в Supabase | Authentication → Sign In / Providers → Google → Enable → Save (§11.5) |
+| После Google вернуло на `localhost`, хотя открыт прод | в Supabase не разрешён прод-адрес или Site URL указывает на localhost | Authentication → URL Configuration: Site URL и Redirect URLs — прод-адрес из §11.2 |
+| После ссылки из письма снова экран входа | не задеплоена сборка с `detectSessionInUrl`, ссылка истекла или шаблон письма ведёт не туда | проверить сборку, запросить новое письмо, вернуть `{{ .ConfirmationURL }}` в шаблоне (§11.3) |
+| Письмо не приходит | спам, лимит встроенной почты, неверный шаблон или SMTP | проверить «Спам», Authentication → Logs, шаблон Confirm signup, при необходимости SMTP |
 | Проект «не отвечает» после недели простоя | Free-план усыпил проект | **Restore project**, подождать 1–2 минуты |
 | `duplicate key value violates unique constraint "attachments_storage_path_key"` | два файла получили одинаковый `storage_path` | путь должен включать `attachment_id` (он уникален) |
 | `insert or update on table "attachments" violates foreign key constraint` | `experiment_id` / `product_id` не существует или принадлежит другому пользователю | сначала создать эксперимент, затем вложение |
@@ -407,7 +412,7 @@ where title in ('Синтез аспирина (Анна)', 'Опыт Борис
 База и Storage используются кодом; отдельного «следующего шага» больше нет. Что проверить после настройки проекта:
 
 1. **Клиент** — [`src/supabase.ts`](./src/supabase.ts) читает `VITE_SUPABASE_URL` и `VITE_SUPABASE_ANON_KEY` из `.env.local`; после правки env перезапустите `.\run.cmd dev`.
-2. **Вход** — [`src/auth.ts`](./src/auth.ts): `signInWithPassword`, `getSession`, `onAuthStateChange`, `signOut`. Сессия восстанавливается после F5.
+2. **Вход** — [`src/auth.ts`](./src/auth.ts): `signInWithPassword`, `signUp`, `signInWithGoogle`, `getSession`, `onAuthStateChange`, `signOut`, `initialize`. Сессия восстанавливается после F5 и после возврата с почты/Google (`detectSessionInUrl`).
 3. **Данные** — [`src/storage.ts`](./src/storage.ts): вложенный `select` экспериментов с реагентами, продуктом и вложениями; создание/обновление/удаление с учётом внешних ключей.
 4. **Файлы** — [`src/files.ts`](./src/files.ts): `storage.from('attachments').upload(...)`, `download`, `remove`; метаданные — в таблице `attachments`.
 5. **Изоляция** — проверьте вторым пользователем: он не должен видеть записи первого (RLS).
@@ -417,6 +422,112 @@ where title in ('Синтез аспирина (Анна)', 'Опыт Борис
 
 ---
 
+## 11. Регистрация, подтверждение почты и Google OAuth
+
+Этот раздел нужен, чтобы на сайте работали обе вкладки — «Вход» и «Регистрация» — и кнопка «Войти через Google». Настройка делается один раз; после неё менять код не нужно.
+
+### 11.1. Что должно быть включено
+
+| Что | Где | Значение |
+|---|---|---|
+| Email provider | Authentication → Sign In / Providers → Email | включён |
+| Confirm email | там же | **включён** |
+| Minimum password length | там же, если есть | **8** |
+| Site URL | Authentication → URL Configuration | `https://srgkekwnew.github.io/eln-journal/` |
+| Redirect URLs | там же | прод + localhost (см. §11.2) |
+| Google provider | Authentication → Sign In / Providers → Google | включён, Client ID и Secret заполнены |
+
+### 11.2. URL Configuration — самый важный шаг
+
+1. Откройте **Authentication → URL Configuration**.
+2. **Site URL**:
+   ```text
+   https://srgkekwnew.github.io/eln-journal/
+   ```
+3. **Redirect URLs** — добавьте по одной, каждую через **Add URL**:
+   ```text
+   https://srgkekwnew.github.io/eln-journal/
+   http://localhost:5173/eln-journal/
+   http://localhost:4173/eln-journal/
+   ```
+4. **Save**.
+
+Почему это критично: если адреса возврата нет в списке, Supabase **молча** заменит его на Site URL. Если Site URL остался `localhost`, после Google на проде человек окажется на localhost — именно та проблема, которой мы избегаем в коде.
+
+Адреса сайта — **с завершающим слэшем**. Callback Supabase, наоборот, без слэша в конце.
+
+### 11.3. Email provider и письмо подтверждения
+
+1. **Authentication → Sign In / Providers → Email**.
+2. Включите **Enable Email provider**.
+3. Включите **Confirm email**.
+4. Если есть **Minimum password length** — поставьте **8**.
+5. **Save**.
+6. Откройте **Authentication → Emails** (или **Email Templates**) → **Confirm signup**.
+7. Убедитесь, что ссылка использует **`{{ .ConfirmationURL }}`**, а не `{{ .SiteURL }}`. Стандартный шаблон уже правильный; не заменяйте ссылку на самодельный маршрут `/auth/confirm` — приложение его не обслуживает.
+8. При желании переведите текст письма на русский, ссылку не меняйте.
+
+> Если Confirm email выключить, регистрация будет сразу пускать в журнал, а сообщение «Проверьте вашу почту» не появится. Код обрабатывает оба режима, но сценарий с письмом требует включённого Confirm email.
+
+### 11.4. Google Cloud Console
+
+1. Откройте [Google Cloud Console](https://console.cloud.google.com/) и создайте проект **LabProb** (или выберите существующий).
+2. Откройте [Google Auth Platform](https://console.cloud.google.com/auth/overview).
+3. **Branding:** название `LabProb`, email поддержки и контакт разработчика. Если появится поле **Authorized domains**, добавьте `srgkekwnew.github.io` (без `https://` и без пути).
+4. **Audience:** `External`. Пока статус `Testing`, добавьте свой Google-аккаунт в **Test users**. Когда всё заработает — **Publish app**.
+5. **Data Access (Scopes):** добавьте `openid`; `.../auth/userinfo.email` и `.../auth/userinfo.profile` обычно уже есть. Лишние scopes не добавляйте.
+6. Откройте **Clients** → **Create client** (или **Create Credentials → OAuth client ID**).
+7. **Application type:** `Web application`; **Name:** `LabProb Web`.
+8. **Authorized JavaScript origins** — по одной:
+   ```text
+   https://srgkekwnew.github.io
+   http://localhost:5173
+   http://localhost:4173
+   ```
+9. **Authorized redirect URIs** — ровно одна строка:
+   ```text
+   https://xmkkhgxxuevqtwbzsnlh.supabase.co/auth/v1/callback
+   ```
+10. **Create**, скопируйте **Client ID** и **Client Secret**. Секрет показывается один раз; если потеряли — создайте новый client.
+
+**Не вставляйте в Authorized redirect URIs адрес сайта** `https://srgkekwnew.github.io/eln-journal/`. Google возвращает пользователя в Supabase, а уже Supabase — на сайт:
+
+```text
+сайт → Google → https://xmkkhgxxuevqtwbzsnlh.supabase.co/auth/v1/callback
+→ Supabase → https://srgkekwnew.github.io/eln-journal/
+```
+
+### 11.5. Google provider в Supabase
+
+1. **Authentication → Sign In / Providers → Google**.
+2. Включите **Enable Google provider**.
+3. Вставьте **Client ID** и **Client Secret** из Google Cloud.
+4. Сверьте **Callback URL (for OAuth)** с тем, что вставили в Google Cloud:
+   ```text
+   https://xmkkhgxxuevqtwbzsnlh.supabase.co/auth/v1/callback
+   ```
+5. **Save**.
+
+### 11.6. Почта для реальных пользователей (необязательно)
+
+Встроенный почтовый сервис Supabase удобен для тестов, но имеет жёсткие лимиты и часто попадает в спам. Для реальных коллег:
+
+1. **Authentication → Emails → SMTP Settings**.
+2. Подключите Resend, Brevo, SendGrid или свой SMTP.
+3. Укажите отправителя и отправьте тестовое письмо.
+
+### 11.7. Как проверить
+
+1. Локально: `.\run.cmd dev` → `http://localhost:5173/eln-journal/`.
+2. Вкладка «Регистрация» → новый email и пароль от 8 символов → «Зарегистрироваться» → сообщение «Проверьте вашу почту…».
+3. Письмо → ссылка → должен открыться журнал, а адрес — остаться `localhost:5173/eln-journal/`.
+4. F5 → сессия сохраняется.
+5. «Выйти» → «Войти через Google» → выбор аккаунта → возврат на `localhost:5173/eln-journal/` → журнал.
+6. Прод: то же самое после деплоя, но адрес — `https://srgkekwnew.github.io/eln-journal/`.
+7. Supabase → **Authentication → Users**: новый пользователь появился; у Google-пользователя provider = google.
+8. Второй пользователь не видит записи первого (RLS).
+
+---
 ## Приложение А. Карта полей: приложение → база
 
 Используется в маппинге `snake_case ↔ camelCase` в [`src/storage.ts`](./src/storage.ts).

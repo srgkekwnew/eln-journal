@@ -21,7 +21,7 @@ async function login(page: Page): Promise<void> {
   await expect(page.getByRole('form', { name: 'Вход в журнал' })).toBeVisible();
   await page.getByLabel('Email').fill(EMAIL);
   await page.getByLabel('Пароль').fill(PASSWORD);
-  await page.getByRole('button', { name: 'Войти' }).click();
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
 
   // Кнопка появляется только после восстановления сессии и загрузки записей.
   await expect(page.getByRole('button', { name: 'Новый опыт' })).toBeVisible({
@@ -53,6 +53,21 @@ async function removeLeftovers(page: Page): Promise<void> {
 }
 
 test.describe('ELN smoke', () => {
+  test('переключает вкладки входа и регистрации', async ({ page }) => {
+    await page.goto('/eln-journal/');
+
+    await expect(page.getByRole('form', { name: 'Вход в журнал' })).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Регистрация' }).click();
+    await expect(page.getByRole('form', { name: 'Регистрация в журнале' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Зарегистрироваться', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Войти через Google' })).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Вход' }).click();
+    await expect(page.getByRole('form', { name: 'Вход в журнал' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Войти', exact: true })).toBeVisible();
+  });
+
   test('создаёт опыт с реагентом, показывает его в списке и удаляет', async ({ page }) => {
     // Подтверждаем window.confirm при удалении записи.
     page.on('dialog', (dialog) => dialog.accept());

@@ -79,6 +79,7 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [configError, setConfigError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const [theme, setTheme] = useState<Theme>(() =>
     typeof window === 'undefined'
@@ -114,7 +115,9 @@ export default function App() {
 
     try {
       unsubscribe = onAuthChange((next) => {
-        if (active) setSession(next);
+        if (!active) return;
+        setSession(next);
+        if (next) setAuthError(null);
       });
     } catch (error) {
       setConfigError(error instanceof Error ? error.message : SUPABASE_CONFIG_ERROR);
@@ -126,7 +129,7 @@ export default function App() {
       .then((result) => {
         if (!active) return;
         if (result.session) setSession(result.session);
-        if (result.error) setStorageError(result.error);
+        if (result.error) setAuthError(result.error);
         setAuthReady(true);
       })
       .catch((error) => {
@@ -179,6 +182,7 @@ export default function App() {
 
   function handleLogin(next: Session) {
     setSession(next);
+    setAuthError(null);
     setStorageError(null);
   }
 
@@ -197,6 +201,7 @@ export default function App() {
       return;
     }
     setSession(null);
+    setAuthError(null);
     setDraft(null);
     setDirty(false);
     setErrors({});
@@ -523,7 +528,7 @@ export default function App() {
   }
 
   if (!session) {
-    return <LoginScreen onLogin={handleLogin} />;
+    return <LoginScreen onLogin={handleLogin} initialError={authError} />;
   }
 
   return (
