@@ -1,0 +1,31 @@
+# Зависимости и сборка
+node_modules/
+dist/
+.pnpm-store/
+.vite/
+
+# Переменные окружения и секреты
+.env
+.env.local
+.env.*.local
+
+# Рабочие скриншоты и профиль браузера
+shot-*.png
+.chrome-profile*
+
+# Архивы проекта и сторонние материалы — в репозитории не храним
+*.zip
+HANDOFF.md
+rostov_weather_jan_feb_2026/
+
+# Системные и служебные файлы
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+._*
+*.lnk
+*.swp
+*~
+.ipynb_checkpoints/
