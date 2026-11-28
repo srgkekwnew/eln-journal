@@ -128,7 +128,7 @@ pull request — но публикация запустится только п�
    У неё в логе будет строка `Deploying to https://...` — это адрес сайта.
 
 Первый запуск может занять 3–5 минут: ставится pnpm, скачиваются зависимости,
-браузер Chromium (около 200 МБ), прогоняются 146 unit-тестов и E2E smoke-тест.
+браузер Chromium (около 200 МБ), прогоняются 152 unit-теста и E2E smoke-тест.
 
 Если workflow не появился во вкладке Actions вообще: проверьте, что файл лежит
 именно по пути `.github/workflows/deploy.yml` (папка `.github` в корне
@@ -231,7 +231,7 @@ GET https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/2244/JSON?headi
 ## Проверка локально перед пушем
 
 ```powershell
-.\run.cmd test     # 146 unit-тестов
+.\run.cmd test     # 152 unit-теста
 .\run.cmd build    # dist/ с путями /eln-journal/assets/...
 .\run.cmd e2e      # Playwright smoke по собранной версии (нужен dist)
 .\run.cmd preview  # собранная версия: http://localhost:4173/eln-journal/

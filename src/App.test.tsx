@@ -30,4 +30,11 @@ describe('LoginScreen', () => {
 
     expect(html).toContain('хранятся в Supabase');
   });
+
+  it('показывает бренд LabProb и подзаголовок над формой', () => {
+    const html = renderToStaticMarkup(<LoginScreen onLogin={noop} />);
+
+    expect(html).toContain('LabProb');
+    expect(html).toContain('Электронный лабораторный журнал');
+  });
 });

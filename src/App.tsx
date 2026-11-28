@@ -4,6 +4,7 @@ import Dashboard from './components/Dashboard';
 import ExperimentEditor from './components/ExperimentEditor';
 import ExperimentList from './components/ExperimentList';
 import LoginScreen from './components/LoginScreen';
+import Logo from './components/Logo';
 import { Button } from './components/ui/button';
 import {
   clearLegacyAuthKeys,
@@ -15,6 +16,7 @@ import {
 import { createExperiment, createProduct, createReagent, MAX_REAGENTS } from './factory';
 import { copyAttachmentFile, deleteAttachment, uploadAttachment } from './files';
 import { duplicateExperiment } from './duplicate';
+import { canLeaveExperiment } from './navigation';
 import { filterExperiments } from './search';
 import {
   createExperiment as createExperimentRecord,
@@ -203,6 +205,14 @@ export default function App() {
   function confirmDiscard(): boolean {
     if (!dirty) return true;
     return window.confirm('В текущей записи есть несохранённые изменения. Отменить их?');
+  }
+
+  function handleLogoClick() {
+    if (!draft) return;
+    if (!canLeaveExperiment(dirty, (message) => window.confirm(message))) return;
+    setDraft(null);
+    setDirty(false);
+    setErrors({});
   }
 
   function openExperiment(id: string) {
@@ -520,12 +530,9 @@ export default function App() {
     <div className="min-h-full px-4 py-5 sm:px-6">
       <header className="mb-4 flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-[28px] leading-tight font-semibold tracking-tight">
-            Лабораторный журнал
-          </h1>
-          <p className="mt-1 text-[13px] text-muted-foreground">
-            Данные хранятся в Supabase и доступны только вам
-          </p>
+          <h1 className="sr-only">LabProb — электронный лабораторный журнал</h1>
+          <Logo onClick={handleLogoClick} />
+          <p className="mt-1 text-[13px] text-muted-foreground">Электронный лабораторный журнал</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
