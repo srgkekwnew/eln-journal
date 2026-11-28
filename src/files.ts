@@ -13,13 +13,17 @@ interface ErrorLike {
   error?: string;
 }
 
-/** Путь объекта: <user_id>/<experiment_id>/<attachment_id>. */
+/**
+ * Путь объекта: <owner_id>/<experiment_id>/<attachment_id>.
+ * Файлы соавторов тоже лежат в папке владельца — так владелец может их
+ * скачать и удалить, а после удаления записи не остаются сироты.
+ */
 export function attachmentPath(
-  userId: string,
+  ownerId: string,
   experimentId: string,
   attachmentId: string,
 ): string {
-  return `${userId}/${experimentId}/${attachmentId}`;
+  return `${ownerId}/${experimentId}/${attachmentId}`;
 }
 
 /** Переводит ошибку Storage/PostgREST в понятное сообщение. */
@@ -63,7 +67,8 @@ export function mapStorageError(
 }
 
 interface UploadInput {
-  userId: string;
+  /** Владелец эксперимента: он же первый сегмент пути и user_id строки. */
+  ownerId: string;
   experimentId: string;
   productId: string | null;
   scope: 'experiment' | 'product';
@@ -76,14 +81,14 @@ interface UploadInput {
  * При ошибке вставки метаданных удаляет уже загруженный объект.
  */
 export async function uploadAttachment(input: UploadInput): Promise<AttachmentMeta> {
-  const { userId, experimentId, productId, scope, meta, file } = input;
+  const { ownerId, experimentId, productId, scope, meta, file } = input;
 
   if (file.size > MAX_ATTACHMENT_BYTES) {
     throw new Error('Файл больше 25 МБ — выберите файл меньше');
   }
 
   const supabase = getSupabase();
-  const path = meta.storagePath ?? attachmentPath(userId, experimentId, meta.id);
+  const path = meta.storagePath ?? attachmentPath(ownerId, experimentId, meta.id);
 
   const { error: uploadError } = await supabase.storage
     .from(ATTACHMENTS_BUCKET)
@@ -98,6 +103,7 @@ export async function uploadAttachment(input: UploadInput): Promise<AttachmentMe
 
   const { error: insertError } = await supabase.from('attachments').insert({
     id: meta.id,
+    user_id: ownerId,
     experiment_id: experimentId,
     product_id: productId,
     scope,
@@ -161,18 +167,19 @@ export async function deleteAttachment(meta: AttachmentMeta): Promise<void> {
  * Возвращает путь нового объекта; строку attachments создаст createExperiment.
  */
 export async function copyAttachmentFile(input: {
-  userId: string;
+  /** Владелец новой копии — текущий пользователь. */
+  ownerId: string;
   experimentId: string;
   source: AttachmentMeta;
   targetId: string;
 }): Promise<string> {
-  const { userId, experimentId, source, targetId } = input;
+  const { ownerId, experimentId, source, targetId } = input;
   if (!source.storagePath) {
     throw new Error('У исходного файла не найден путь в хранилище');
   }
 
   const supabase = getSupabase();
-  const targetPath = attachmentPath(userId, experimentId, targetId);
+  const targetPath = attachmentPath(ownerId, experimentId, targetId);
 
   const { error } = await supabase.storage
     .from(ATTACHMENTS_BUCKET)

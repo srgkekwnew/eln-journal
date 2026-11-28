@@ -2,7 +2,7 @@
 
 > Документ описывает **фактическую** реализацию версии v1 + Supabase (этапы F–G). Требования — в [`PRD.md`](./PRD.md), оформление — в [`DESIGN.md`](./DESIGN.md), правила работы агента — в [`AGENTS.md`](./AGENTS.md), подключение базы — в [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md).
 
-Версия документа: 29.11.2026. Соответствует состоянию кода: **181 тест проходит**, `tsc --noEmit` без ошибок, `vite build` собирается.
+Версия документа: 29.11.2026. Соответствует состоянию кода: **совместная работа с ролями viewer/editor добавлена**, 5 таблиц, `tsc --noEmit` без ошибок, `vite build` собирается, 216 тестов Vitest.
 
 ---
 
@@ -22,9 +22,11 @@
 Дополнительно:
 
 - **`src/factory.ts`** — пустые записи, реагенты, продукт, `newId()` (UUID), сегодняшняя дата, `MAX_REAGENTS = 10`.
+- **`src/permissions.ts`** — чистые проверки доступа: `isViewer`, `canEditExperiment`, `sharedBadgeLabel`; используются редактором, бейджем и защитой в `App`.
 - **`src/duplicate.ts`** — чистая копия эксперимента («Копия: …», новые `id`, сегодняшняя дата, статус «Черновик»); пути файлов очищаются, потому что копирование объектов делает `App`.
 - **`src/viewport.ts`** — граница мобильной вёрстки `768 px`, `isMobileWidth()` и хук `useIsMobile()` на `useSyncExternalStore` + `matchMedia`.
 - **`src/components/Logo.tsx`** — фирменный знак `public/logo.svg` (колба в малиновом круге) и название.
+- **`src/components/SharedBadge.tsx`** — бейдж «Shared: View» / «Shared: Edit» для записей коллег.
 - **`src/components/StructureDialog.tsx`** — модальное окно 2D-структуры и ссылка в PubChem.
 - **`src/components/ui/`** — shadcn/ui (Radix): Button, Input, Label, Textarea, Select, Table, Badge, Card, Checkbox, Tooltip, Dialog; `DialogContent` анимирован через `motion`.
 - **`src/index.css`** — токены `DESIGN.md` в Tailwind-теме и CSS-переход цветов на время смены темы.
@@ -35,10 +37,11 @@
 | Данные | Где | Ключ / таблица |
 |---|---|---|
 | Эксперименты | PostgreSQL Supabase | `public.experiments` |
+| Соавторы экспериментов | PostgreSQL Supabase | `public.experiment_collaborators` (`experiment_id`, `user_id`, `role`) |
 | Реагенты | PostgreSQL Supabase | `public.reagents` (`experiment_id`, `position`) |
 | Продукт | PostgreSQL Supabase | `public.products` (уникальный `experiment_id`) |
 | Метаданные файлов | PostgreSQL Supabase | `public.attachments` (`scope`, `storage_path`) |
-| Содержимое файлов | Supabase Storage, приватный бакет | `attachments/<user_id>/<experiment_id>/<attachment_id>` |
+| Содержимое файлов | Supabase Storage, приватный бакет | `attachments/<owner_id>/<experiment_id>/<attachment_id>` |
 | Сессия входа | Supabase Auth (хранит SDK) | ключ вида `sb-<project-ref>-auth-token` в `localStorage` |
 | Тема интерфейса | `localStorage` браузера | `eln.v1.theme` |
 | Картинки структур и GHS | Не хранятся | запрашиваются у PubChem по `pubchemCid` |
@@ -64,6 +67,7 @@
 | `storageError` | сообщение об ошибке Supabase или конфигурации (баннер) |
 | `query`, `statusFilter` | поиск и фильтр списка |
 | `mobileView` | на телефоне (`<768 px`) — какая панель видна: `'list'` или `'editor'` |
+| `shareOpen` | открыт диалог «Поделиться»; закрывается при смене записи |
 | `isMobile` | результат `useIsMobile()`; при ресайзе обновляется через `matchMedia` |
 | `themeTransition` | `useRef` с функцией отмены CSS-перехода темы; очищается при размонтировании |
 
@@ -101,6 +105,9 @@ PWA собирается [`vite-plugin-pwa`](https://vite-pwa-org.netlify.app/) 
 | Поле | Тип | Обязательно | Что означает |
 |---|---|---|---|
 | `id` | `string` (UUID) | да | id строки `experiments`; создаётся фабрикой, при создании передаётся в базу |
+| `ownerId` | `string` (UUID) | да | `auth.users.id` владельца записи; у нового черновика — текущий пользователь |
+| `isShared` | `boolean` | да | запись принадлежит другому пользователю и открыта мне как соавтору |
+| `sharedRole` | `'viewer' \| 'editor' \| null` | да | роль в чужой записи: `viewer` — только чтение, `editor` — чтение и запись; у своей записи `null` |
 | `title` | `string` | да, непустой после `trim`, ≤ 200 символов | название опыта |
 | `date` | `string` `'YYYY-MM-DD'` | да, валидная дата | дата опыта (`experiment_date`) |
 | `status` | `'draft' \| 'in_progress' \| 'done'` | да | статус |
@@ -116,7 +123,7 @@ PWA собирается [`vite-plugin-pwa`](https://vite-pwa-org.netlify.app/) 
 | `createdAt` | ISO-8601 | да | ставится базой при создании |
 | `updatedAt` | ISO-8601 | да | обновляется триггером; по нему сортировка |
 
-`userId` в клиентскую модель не входит: владельца определяет сессия, а на сервере — `user_id` и RLS.
+`ownerId` — это `experiments.user_id`; `isShared` вычисляется при загрузке как `ownerId !== currentUserId`, а `sharedRole` берётся из `experiment_collaborators.role` для строки текущего пользователя. В базе ни `isShared`, ни `sharedRole` не хранятся. Для кнопок «Поделиться» и «Удалить» `App` отдельно вычисляет владельца как `draft.ownerId === session.userId`: если в старых данных флаг `isShared` окажется устаревшим, права владельца всё равно не потеряются. В дочерних таблицах `user_id` — всегда владелец эксперимента, а не соавтор, который его редактирует: этого требуют составные внешние ключи.
 
 ### 2.2. `Reagent` — реагент в таблице
 
@@ -166,16 +173,30 @@ PWA собирается [`vite-plugin-pwa`](https://vite-pwa-org.netlify.app/) 
 
 Содержимое файла в базе не хранится — только `storage_path`. Скачивание идёт авторизованным запросом Supabase Storage.
 
-### 2.5. Как сущности связаны
+### 2.5. `Collaborator` — приглашённый соавтор
+
+| Поле | Тип | Обязательно | Что означает |
+|---|---|---|---|
+| `id` | UUID | да | id строки `experiment_collaborators` |
+| `experimentId` | UUID | да | эксперимент, к которому открыт доступ |
+| `userId` | UUID | да | приглашённый пользователь (не владелец) |
+| `role` | `'viewer' \| 'editor'` | да | уровень доступа; по умолчанию `editor` |
+| `createdAt` | ISO-8601 | да | когда доступ открыт |
+
+В клиентскую модель `Experiment` соавторы не входят: имена и email коллег не загружаются. RLS отдаёт соавтору только его собственное приглашение, поэтому `sharedRole` вычисляется без списка всех соавторов. Приглашение создаётся RPC `share_experiment` по email с параметром `p_role`; повторное приглашение с другой ролью обновляет её.
+
+### 2.6. Как сущности связаны
 
 - `auth.users` → `experiments`: один-ко-многим по `user_id` (каскадное удаление).
+- `auth.users` → `experiment_collaborators`: один-ко-многим по `user_id` (каскад).
+- `experiments` → `experiment_collaborators`: один-ко-многим по `experiment_id` (каскад).
 - `experiments` → `reagents`: один-ко-многим по `experiment_id` (каскад).
 - `experiments` → `products`: один-к-одному или ни к чему (`experiment_id` уникален).
 - `experiments` → `attachments`: один-ко-многим (`scope = 'experiment'`, `product_id = null`).
 - `products` → `attachments`: один-ко-многим (`scope = 'product'`, `product_id` заполнен).
 - Записи между собой не связаны: нет ссылок «эксперимент → эксперимент» и общих справочников веществ.
 
-В каждой дочерней таблице есть `user_id`, а внешние ключи составные: `(experiment_id, user_id) → experiments(id, user_id)`. Поэтому даже при ошибке в коде нельзя привязать свой реагент или файл к чужому эксперименту.
+В каждой дочерней таблице есть `user_id`, а внешние ключи составные: `(experiment_id, user_id) → experiments(id, user_id)`. Поэтому даже при ошибке в коде нельзя привязать свой реагент или файл к чужому эксперименту. Соавтор передаёт `user_id` владельца явно: значение по умолчанию `auth.uid()` для него не подходит.
 
 ---
 
@@ -188,6 +209,8 @@ erDiagram
     EXPERIMENTS ||--o| PRODUCTS : "experiment_id (unique)"
     EXPERIMENTS ||--o{ ATTACHMENTS : "scope = experiment"
     PRODUCTS ||--o{ ATTACHMENTS : "scope = product"
+    AUTH_USERS ||--o{ EXPERIMENT_COLLABORATORS : "user_id"
+    EXPERIMENTS ||--o{ EXPERIMENT_COLLABORATORS : "experiment_id"
 
     EXPERIMENTS {
         uuid id PK
@@ -242,9 +265,17 @@ erDiagram
         text storage_path
         timestamptz added_at
     }
+
+    EXPERIMENT_COLLABORATORS {
+        uuid id PK
+        uuid experiment_id FK
+        uuid user_id FK
+        text role "viewer / editor"
+        timestamptz created_at
+    }
 ```
 
-Схема и ограничения — в [`supabase/01_schema.sql`](./supabase/01_schema.sql), политики — в [`supabase/02_rls.sql`](./supabase/02_rls.sql), бакет — в [`supabase/03_storage.sql`](./supabase/03_storage.sql).
+Схема и ограничения — в [`supabase/01_schema.sql`](./supabase/01_schema.sql), политики — в [`supabase/02_rls.sql`](./supabase/02_rls.sql), бакет — в [`supabase/03_storage.sql`](./supabase/03_storage.sql), совместная работа — в [`supabase/04_collaboration.sql`](./supabase/04_collaboration.sql), роли доступа — в [`supabase/05_roles.sql`](./supabase/05_roles.sql).
 
 ### 3.1. Ограничения, которые дублируют валидацию
 
@@ -257,16 +288,17 @@ erDiagram
 | Формула ≤ 100 символов | `reagents_formula_length_check` |
 | Файл ≤ 25 МБ | `attachments_size_check` |
 | Владелец дочерней строки = владелец эксперимента | составные внешние ключи |
-| Строки видны и меняются только свои | 16 политик RLS |
+| Чтение — владелец и соавторы, запись — владелец и editor | 19 политик RLS в `public` |
 
 Ограничение «не больше 10 реагентов» остаётся в приложении: пользователь должен видеть это сообщение в интерфейсе, а не ошибку Postgres.
 
 ### 3.2. RLS и Storage
 
-- На всех четырёх таблицах включён Row Level Security.
+- Row Level Security включён на всех пяти таблицах.
 - У роли `authenticated` есть `select/insert/update/delete`; у `anon` прав нет.
-- Политики сравнивают `user_id` с `auth.uid()` отдельно для каждого действия.
-- Бакет `attachments` **приватный**, лимит 25 МБ; политики Storage разрешают работу только с объектами, первый сегмент пути которых равен `auth.uid()`.
+- `experiments`, `reagents`, `products`, `attachments` читают владелец, `viewer` и `editor` (функция `can_access_experiment`). Изменять саму запись, дочерние строки и файлы может владелец и `editor` (функция `can_edit_experiment`). Удалять эксперимент и приглашать может только владелец.
+- Владельца эксперимента нельзя изменить: `BEFORE UPDATE OF user_id`-триггер поднимает `42501`.
+- Бакет `attachments` **приватный**, лимит 25 МБ; путь `<owner_id>/<experiment_id>/<attachment_id>`. Читать файлы может владелец и любой соавтор; загружать, обновлять и удалять — владелец и `editor`; `editor` пишет только в папку владельца.
 - Публичный ключ (`publishable`/`anon`) находится в бандле — это нормально; данные защищают RLS-политики, а не секретность ключа.
 
 ---
@@ -290,47 +322,48 @@ VITE_SUPABASE_ANON_KEY=<publishable key>
 
 ### 5.1. Чтение списка
 
-`loadExperiments(userId)` делает один вложенный запрос:
+`loadExperiments(currentUserId)` делает один вложенный запрос:
 
 ```ts
 supabase
   .from('experiments')
   .select(`
-    id, title, experiment_date, status, temperature_c, duration_note, solvent,
+    id, user_id, title, experiment_date, status, temperature_c, duration_note, solvent,
     atmosphere, observations, conclusion, created_at, updated_at,
     reagents (id, position, formula, cas, pubchem_cid, mass, mass_unit, molar_mass,
               density, volume, volume_unit, concentration, concentration_unit,
               equivalents, is_base, is_catalyst),
     products (id, formula, cas, pubchem_cid, molar_mass, actual_yield, actual_yield_unit),
-    attachments (id, product_id, scope, name, mime, size_bytes, storage_path, added_at)
+    attachments (id, product_id, scope, name, mime, size_bytes, storage_path, added_at),
+    experiment_collaborators (user_id, role)
   `)
-  .eq('user_id', userId)
   .order('updated_at', { ascending: false });
 ```
 
 Почему так:
 
-- **`eq('user_id', userId)`** — явный фильтр «только свои»; RLS повторяет ту же проверку на сервере.
+- **Нет `.eq('user_id')`** — RLS через `can_access_experiment` возвращает и собственные записи, и совместные. Это JOIN на стороне базы; клиентский фильтр скрыл бы записи, которыми с пользователем поделились.
 - **Вложенный select** — вместо нескольких запросов и ручной сборки; PostgREST возвращает реагенты, продукт и вложения вместе с экспериментом.
 - **Сортировка реагентов и файлов — на клиенте.** `mapExperimentRow` сортирует реагенты по `position`, а вложения — по `added_at`. Это не зависит от того, в каком порядке PostgREST вернул вложенные строки, и не требует `order` с `referencedTable`.
 - **Явный список колонок** — не тянем лишнее и не ломаемся от новых служебных полей.
+- **Роль соавтора** — вложенная `experiment_collaborators (user_id, role)`: RLS отдаёт соавтору только его строку, поэтому `mapExperimentRow` сразу знает `sharedRole` без отдельного запроса.
 
-`mapExperimentRow` превращает строку в `Experiment`, `mapAttachmentRow` — в `AttachmentMeta` (включая `storagePath`), `mapReagentRow` — в `Reagent`. Связь `products` может прийти объектом (1:1) или массивом — поддерживаются оба варианта. Числа из PostgREST могут прийти строкой (`numeric`), поэтому используется общий `numberOrNull`. После маппинга вызывается `normalizeExperiment`: недостающие поля получают безопасные значения.
+`mapExperimentRow(row, currentUserId)` превращает строку в `Experiment`, вычисляя `ownerId`, `isShared` и `sharedRole` по строке `experiment_collaborators` для текущего пользователя; `mapAttachmentRow` — в `AttachmentMeta` (включая `storagePath`), `mapReagentRow` — в `Reagent`. Связь `products` может прийти объектом (1:1) или массивом — поддерживаются оба варианта. Числа из PostgREST могут прийти строкой (`numeric`), поэтому используется общий `numberOrNull`. После маппинга вызывается `normalizeExperiment`: недостающие поля получают безопасные значения.
 
 ### 5.2. Создание эксперимента
 
 Порядок важен из-за внешних ключей:
 
-1. `insert` в `experiments` с `id` из фабрики (UUID) и `.select('id, created_at, updated_at')`.
-2. `insert` реагентов с `experiment_id`, `position` и их UUID.
-3. `insert` продукта (если задан) с `.select('id')` — id нужен для файлов анализа.
-4. `insert` вложений — только для копии, у которой файлы уже загружены/скопированы.
+1. `insert` в `experiments` с `id` из фабрики (UUID), `user_id` владельца и `.select('id, user_id, created_at, updated_at')`.
+2. `insert` реагентов с `user_id` владельца, `experiment_id`, `position` и их UUID.
+3. `insert` продукта (если задан) с `user_id` владельца и `.select('id')` — id нужен для файлов анализа.
+4. `insert` вложений — только для копии, у которой файлы уже загружены/скопированы; `user_id` тоже владельца.
 
 Если шаг 2–4 падает, родитель удаляется — каскад убирает уже вставленные дочерние строки. Это компенсация: клиентский Supabase-js не даёт одной транзакции на несколько запросов.
 
 ### 5.3. Обновление эксперимента
 
-1. `update` полей `experiments` по `id` + `user_id`; `.select('updated_at')` возвращает метку, поставленную триггером.
+1. `update` полей `experiments` по `id` (без `user_id`: `editor` тоже должен сохранять изменения; доступ проверяет RLS); `.select('updated_at')` возвращает метку, поставленную триггером.
 2. `upsert` реагентов по `id` (сохраняет `created_at` строк) с новыми `position`.
 3. Удаление реагентов, которых больше нет: `delete ... not in (id…)`; если реагентов не осталось — удаляются все строки эксперимента.
 4. `upsert` продукта по `experiment_id` или `delete`, если `product = null`.
@@ -340,11 +373,11 @@ supabase
 
 ### 5.4. Удаление
 
-`deleteExperiment`:
+`deleteExperiment` (только владелец):
 
 1. читает `storage_path` всех вложений эксперимента;
-2. удаляет строку `experiments` — каскад убирает реагенты, продукт и `attachments`;
-3. удаляет объекты из Storage (ошибки удаления объектов не мешают удалить запись).
+2. удаляет строку `experiments` — каскад убирает реагенты, продукт, `attachments` и приглашения;
+3. удаляет объекты из Storage (ошибки удаления объектов не мешают удалить запись). Файлы лежат в папке владельца, поэтому политика Storage разрешает удаление даже после исчезновения строки эксперимента.
 
 ### 5.5. Ошибки
 
@@ -354,6 +387,8 @@ supabase
 |---|---|
 | `Failed to fetch` / network | «Нет связи с сервером Supabase…» |
 | `permission denied` / RLS / 42501 | «Нет доступа к данным. Войдите заново» |
+| `42703` / `PGRST204` (нет колонки `role`) | «Схема базы устарела. Примените supabase/05_roles.sql» |
+| `PGRST202` (нет RPC) | «Серверная функция не найдена. Примените 04_collaboration.sql, затем 05_roles.sql» |
 | `23502`, `23514`, `22P02` | «Данные не прошли проверку…» |
 | `23503` (FK) | «Связанная запись не найдена…» |
 | `23505` (unique) | «Такая запись уже существует» |
@@ -365,13 +400,13 @@ supabase
 
 ### 6.1. Путь и загрузка
 
-Путь объекта: **`<user_id>/<experiment_id>/<attachment_id>`**. Первый сегмент проверяет политика Storage; второй и третий обеспечивают уникальность (в `attachments.storage_path` стоит `UNIQUE`).
+Путь объекта: **`<owner_id>/<experiment_id>/<attachment_id>`**. Первый сегмент — папка владельца; `editor` тоже пишет туда. Второй и третий сегменты обеспечивают уникальность (в `attachments.storage_path` стоит `UNIQUE`). Политика Storage разрешает чтение владельцу и соавтору, запись и удаление — владельцу и `editor`; запись идёт в папку владельца.
 
 `uploadAttachment`:
 
 1. проверяет `file.size ≤ 25 МБ`;
 2. загружает объект в бакет `attachments` (`contentType`, `upsert: false`);
-3. вставляет строку в `attachments` с `experiment_id` / `product_id`, `scope`, именем, MIME, размером и `storage_path`;
+3. вставляет строку в `attachments` с `user_id` владельца, `experiment_id` / `product_id`, `scope`, именем, MIME, размером и `storage_path`;
 4. если вставка не удалась — удаляет уже загруженный объект (компенсация);
 5. возвращает `AttachmentMeta` с `storagePath`.
 
@@ -384,7 +419,7 @@ supabase
 ### 6.3. Скачивание и удаление
 
 - **Скачивание** — `storage.download(path)` авторизованным запросом; полученный `Blob` отдаётся браузеру через `URL.createObjectURL` с исходным именем.
-- **Удаление файла** — сначала объект из Storage, затем строка `attachments`; ошибки показываются в блоке вложений.
+- **Удаление файла** — сначала объект из Storage, затем строка `attachments`; доступно владельцу и `editor`, ошибки показываются в блоке вложений.
 - **Удаление записи** — объекты удаляются после каскадного удаления строк (см. §5.4).
 
 ### 6.4. Дублирование
@@ -469,13 +504,13 @@ Supabase-js сам хранит сессию и обновляет токен (`
 
 Аутентификацию обеспечивает Supabase Auth, авторизацию — RLS:
 
-- каждая строка четырёх таблиц принадлежит `user_id`;
-- политики разрешают только `user_id = auth.uid()`;
+- каждая строка `experiments`, `reagents`, `products`, `attachments` принадлежит `user_id`; в `experiment_collaborators` хранится пара «эксперимент — приглашённый пользователь» и роль `viewer`/`editor`;
+- чтение разрешено владельцу, `viewer` и `editor`; изменение — владельцу и `editor`; удаление записи и приглашения — только владельцу;
 - вложенные таблицы дополнительно защищены составными внешними ключами;
-- Storage-политики разрешают только свою «папку»;
+- Storage-политики разрешают чтение владельцу и всем соавторам, запись/удаление — владельцу и `editor`; запись идёт в папку владельца;
 - `service_role` в браузере не используется.
 
-Клиент не является доверенной границей: даже если в коде убрать фильтр `eq('user_id')`, база не отдаст чужие строки.
+Клиент не является доверенной границей: даже если в коде убрать фильтр `.eq('user_id')`, база не отдаст строки без приглашения.
 
 ---
 
@@ -501,7 +536,7 @@ sequenceDiagram
         E-->>U: красные поля, записи нет
     else ошибок нет
         A->>ST: createExperiment(userId, draft)
-        ST->>DB: insert experiments ... select id
+        ST->>DB: insert experiments (user_id) ... select id
         DB-->>ST: id, created_at, updated_at
         ST->>DB: insert reagents (position 0…)
         ST->>DB: insert products (если задан)
@@ -537,8 +572,8 @@ sequenceDiagram
         A-->>U: «Сначала сохраните запись»
     else запись есть
         A->>F: uploadAttachment(...)
-        F->>SG: upload(user_id/experiment_id/attachment_id)
-        F->>DB: insert attachments (scope, storage_path)
+        F->>SG: upload(owner_id/experiment_id/attachment_id)
+        F->>DB: insert attachments (user_id, scope, storage_path)
         alt insert упал
             F->>SG: remove(object)
             F-->>A: error
@@ -549,6 +584,33 @@ sequenceDiagram
     end
 ```
 
+### 8.3. Приглашение соавтора
+
+```mermaid
+sequenceDiagram
+    actor U as Владелец
+    participant SD as ShareDialog.tsx
+    participant A as App.tsx
+    participant ST as storage.ts
+    participant DB as Supabase PostgreSQL
+
+    U->>SD: «Поделиться» → email коллеги и роль
+    SD->>SD: validateEmail + выбор роли (editor по умолчанию)
+    SD->>ST: shareExperiment(experimentId, email, role)
+    ST->>DB: rpc share_experiment(p_experiment_id, p_email, p_role)
+    DB->>DB: проверить владельца, роль и найти auth.users по email
+    alt пользователь не найден
+        DB-->>ST: user_not_found
+        ST-->>SD: error
+        SD-->>U: красное сообщение
+    else найден
+        DB->>DB: insert/update experiment_collaborators (role)
+        DB-->>ST: ok / updated / already_shared
+        ST-->>SD: success
+        SD-->>U: зелёное сообщение
+    end
+```
+
 ---
 
 ## 9. Ограничения текущей реализации
@@ -556,8 +618,8 @@ sequenceDiagram
 - **Нужна сеть для данных.** Service Worker кэширует оболочку, но Supabase Auth/PostgREST/Storage не кэшируются: без сети журнал не загружается, сохранение и файлы недоступны. Офлайн-очереди нет.
 - **Free-план Supabase может «уснуть».** После простоя проект нужно разбудить в Dashboard; данные не теряются.
 - **Нет автоматической миграции** старых данных из `localStorage`/`IndexedDB`. Ключи прошлой версии не читаются; mock-ключи чистятся.
-- **Нет сброса пароля, OTP-кода и ролей** в интерфейсе: восстановление пароля и приглашения делаются в Supabase Dashboard.
-- **Нет realtime и совместной работы.** Два браузера увидят изменения только после перезагрузки/повторной загрузки списка.
+- **Нет сброса пароля, OTP-кода и административных ролей** в интерфейсе: восстановление пароля и управление пользователями делаются в Supabase Dashboard. Роли доступа к совместным записям (`viewer`/`editor`) есть.
+- **Совместная работа — без realtime.** Соавтор видит приглашение и изменения только после перезагрузки/повторной загрузки списка; одновременное редактирование разрешается по принципу «последний сохранивший побеждает». Роль меняется повторным приглашением; после смены роли соавтору нужна перезагрузка, чтобы интерфейс обновился. Отзыва доступа через интерфейс нет (только SQL).
 - **Нет транзакции на всё сохранение.** Родитель и дочерние строки пишутся последовательными запросами; при сбое возможна частично обновлённая запись. Компенсация есть только для создания.
 - **Вложения — после первого сохранения** (см. §6.2).
 - **Файлы ≤ 25 МБ**, суммарный объём ограничен квотой проекта Supabase.
@@ -573,17 +635,17 @@ sequenceDiagram
 
 | Было | Стало |
 |---|---|
-| `localStorage` `eln.v1.experiments` | таблицы `experiments`, `reagents`, `products` |
+| `localStorage` `eln.v1.experiments` | таблицы `experiments`, `reagents`, `products`, `attachments`, `experiment_collaborators` |
 | `IndexedDB` `eln-files` | бакет `attachments` + таблица `attachments` |
 | mock-вход, три вкладки, сессия в `localStorage` | Supabase Auth: вход, регистрация с письмом, Google OAuth, сессия SDK |
-| все записи «ничьи» | `user_id` и RLS на каждой таблице |
+| все записи «ничьи» | `user_id`, RLS и приглашения соавторов |
 | сборка мусора файлов при старте | удаление объектов вместе с записью/файлом |
 | вложения до сохранения | только после первого сохранения |
 | дублирование как черновик | сохранённая запись копируется сразу, файлы — через Storage |
 
 ### 10.2. Что осталось за пределами v1
 
-См. §5 PRD: сброс пароля, OTP-код, роли, realtime, офлайн, импорт старых данных, экспорт, рисование структур, шаблоны и проекты. Эти направления требуют отдельного согласования и сначала правки PRD.
+См. §5 PRD: сброс пароля, OTP-код, административные роли, realtime, офлайн, импорт старых данных, экспорт, рисование структур, шаблоны и проекты. Совместная работа через приглашения и роли доступа `viewer`/`editor` входят в v1; realtime и одновременное редактирование без перезагрузки — нет.
 
 ### 10.3. Мелочи, которые стоит знать
 

@@ -16,19 +16,28 @@ interface Props {
   onRemove: (id: string) => Promise<void>;
   /** У несохранённой записи прикреплять файлы нельзя: нет experiment_id. */
   disabled?: boolean;
+  /** Viewer: файлы можно только скачивать. */
+  readOnly?: boolean;
 }
 
 function errorText(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-export default function Attachments({ attachments, onAdd, onRemove, disabled = false }: Props) {
+export default function Attachments({
+  attachments,
+  onAdd,
+  onRemove,
+  disabled = false,
+  readOnly = false,
+}: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const locked = disabled || readOnly;
 
   async function handleFiles(files: FileList | null) {
-    if (!files || files.length === 0 || disabled) return;
+    if (!files || files.length === 0 || locked) return;
 
     setError(null);
     setBusy(true);
@@ -92,34 +101,44 @@ export default function Attachments({ attachments, onAdd, onRemove, disabled = f
   return (
     <div className="flex flex-col gap-2.5">
       <div className="flex flex-wrap items-center gap-3">
-        <Button
-          type="button"
-          variant="dashed"
-          size="sm"
-          disabled={busy || disabled}
-          onClick={() => inputRef.current?.click()}
-        >
-          <Paperclip />
-          {busy ? 'Загружаю…' : 'Прикрепить файл'}
-        </Button>
+        {!readOnly && (
+          <Button
+            type="button"
+            variant="dashed"
+            size="sm"
+            disabled={busy || disabled}
+            onClick={() => inputRef.current?.click()}
+          >
+            <Paperclip />
+            {busy ? 'Загружаю…' : 'Прикрепить файл'}
+          </Button>
+        )}
         <span className="text-xs text-muted-foreground">
-          {disabled ? 'Сначала сохраните запись — потом можно прикреплять файлы.' : 'До 25 МБ на файл'}
+          {readOnly
+            ? 'Режим просмотра: файлы можно только скачать.'
+            : disabled
+              ? 'Сначала сохраните запись — потом можно прикреплять файлы.'
+              : 'До 25 МБ на файл'}
         </span>
-        <input
-          ref={inputRef}
-          type="file"
-          multiple
-          className="hidden"
-          onChange={handleChange}
-          aria-label="Выбрать файлы для вложения"
-        />
+        {!readOnly && (
+          <input
+            ref={inputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={handleChange}
+            aria-label="Выбрать файлы для вложения"
+          />
+        )}
       </div>
 
       {error && <p className="text-xs text-danger">{error}</p>}
 
       {attachments.length === 0 ? (
         <p className="rounded-md border border-dashed border-border-strong px-4 py-6 text-center text-[13px] text-muted-foreground">
-          Вложений пока нет — прикрепите спектры, изображения или протоколы.
+          {readOnly
+            ? 'Вложений нет.'
+            : 'Вложений пока нет — прикрепите спектры, изображения или протоколы.'}
         </p>
       ) : (
         <ul className="divide-y divide-divider overflow-hidden rounded-md border border-border">
@@ -142,16 +161,18 @@ export default function Attachments({ attachments, onAdd, onRemove, disabled = f
               >
                 <Download />
               </Button>
-              <Button
-                type="button"
-                variant="danger"
-                size="icon-sm"
-                title="Удалить файл"
-                aria-label={`Удалить ${attachment.name}`}
-                onClick={() => void handleRemove(attachment)}
-              >
-                <Trash2 />
-              </Button>
+              {!readOnly && (
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="icon-sm"
+                  title="Удалить файл"
+                  aria-label={`Удалить ${attachment.name}`}
+                  onClick={() => void handleRemove(attachment)}
+                >
+                  <Trash2 />
+                </Button>
+              )}
             </li>
           ))}
         </ul>

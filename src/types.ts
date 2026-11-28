@@ -1,6 +1,9 @@
 export type Status = 'draft' | 'in_progress' | 'done';
 export type StatusFilter = 'all' | Status;
 
+/** Уровень доступа к чужой записи. Владелец не имеет строки-приглашения. */
+export type ShareRole = 'viewer' | 'editor';
+
 export type MassUnit = 'g' | 'mg' | 'kg';
 export type VolumeUnit = 'ml' | 'l';
 export type ConcUnit = 'mol/l' | 'mmol/l';
@@ -60,6 +63,18 @@ export interface AttachmentMeta {
 /** Запись лабораторного журнала. */
 export interface Experiment {
   id: string;
+  /**
+   * `auth.users.id` владельца записи. У нового черновика — id текущего
+   * пользователя; у совместной записи отличается от текущего пользователя.
+   */
+  ownerId: string;
+  /** Запись принадлежит другому пользователю и открыта мне как соавтору. */
+  isShared: boolean;
+  /**
+   * Роль в чужой записи: viewer — только чтение, editor — чтение и запись.
+   * У собственной записи и нового черновика — null.
+   */
+  sharedRole: ShareRole | null;
   title: string;
   /** Дата опыта, 'YYYY-MM-DD'. */
   date: string;

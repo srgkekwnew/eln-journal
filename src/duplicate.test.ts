@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { duplicateExperiment } from './duplicate';
 import { createExperiment } from './factory';
 
+const OWNER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
 function sample() {
   const experiment = createExperiment();
   experiment.id = 'old-id';
@@ -32,14 +34,14 @@ function sample() {
 describe('duplicateExperiment', () => {
   it('создаёт копию с новым id и префиксом в названии', () => {
     const source = sample();
-    const copy = duplicateExperiment(source);
+    const copy = duplicateExperiment(source, OWNER_ID);
 
     expect(copy.id).not.toBe(source.id);
     expect(copy.title).toBe('Копия: Синтез аспирина');
   });
 
   it('ставит статус «Черновик» и сегодняшнюю дату', () => {
-    const copy = duplicateExperiment(sample());
+    const copy = duplicateExperiment(sample(), OWNER_ID);
     const today = new Date();
     const local = new Date(today.getTime() - today.getTimezoneOffset() * 60_000)
       .toISOString()
@@ -51,7 +53,7 @@ describe('duplicateExperiment', () => {
 
   it('копирует реагенты с новыми id и продукт', () => {
     const source = sample();
-    const copy = duplicateExperiment(source);
+    const copy = duplicateExperiment(source, OWNER_ID);
 
     expect(copy.reagents).toHaveLength(source.reagents.length);
     expect(copy.reagents[0].id).not.toBe(source.reagents[0].id);
@@ -62,7 +64,7 @@ describe('duplicateExperiment', () => {
 
   it('дублирует вложения продукта с новыми id', () => {
     const source = sample();
-    const copy = duplicateExperiment(source);
+    const copy = duplicateExperiment(source, OWNER_ID);
 
     expect(copy.product?.productAttachments).toHaveLength(1);
     expect(copy.product?.productAttachments[0].id).not.toBe('spectrum-old');
@@ -72,7 +74,7 @@ describe('duplicateExperiment', () => {
 
   it('не меняет исходную запись', () => {
     const source = sample();
-    duplicateExperiment(source);
+    duplicateExperiment(source, OWNER_ID);
 
     expect(source.id).toBe('old-id');
     expect(source.status).toBe('done');
@@ -82,6 +84,19 @@ describe('duplicateExperiment', () => {
   it('подстраховывает пустое название', () => {
     const source = sample();
     source.title = '   ';
-    expect(duplicateExperiment(source).title).toBe('Копия: без названия');
+    expect(duplicateExperiment(source, OWNER_ID).title).toBe('Копия: без названия');
+  });
+
+  it('делает копию совместной записи собственностью текущего пользователя', () => {
+    const source = sample();
+    source.ownerId = 'старый-владелец';
+    source.isShared = true;
+    source.sharedRole = 'viewer';
+
+    const copy = duplicateExperiment(source, OWNER_ID);
+
+    expect(copy.ownerId).toBe(OWNER_ID);
+    expect(copy.isShared).toBe(false);
+    expect(copy.sharedRole).toBeNull();
   });
 });

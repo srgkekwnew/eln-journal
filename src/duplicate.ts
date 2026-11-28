@@ -5,15 +5,19 @@ export const COPY_PREFIX = 'Копия: ';
 
 /**
  * Копия эксперимента: новый id, «Копия: …» в названии, сегодняшняя дата,
- * статус «Черновик». Реагенты получают новые id (стабильные ключи React),
- * продукт и метаданные вложений копируются, файлы дублируются вызывающей стороной.
+ * статус «Черновик». Копия всегда принадлежит текущему пользователю, даже если
+ * исходная запись была совместной. Реагенты получают новые id (стабильные ключи
+ * React), продукт и метаданные вложений копируются, файлы дублирует App.
  */
-export function duplicateExperiment(source: Experiment): Experiment {
+export function duplicateExperiment(source: Experiment, ownerId: string): Experiment {
   const now = new Date().toISOString();
 
   return {
     ...source,
     id: newId(),
+    ownerId,
+    isShared: false,
+    sharedRole: null,
     title: `${COPY_PREFIX}${source.title.trim() || 'без названия'}`,
     date: todayIso(),
     status: 'draft',

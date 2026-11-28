@@ -28,6 +28,8 @@ interface Props {
   percent: number | null;
   errors: ValidationErrors;
   attachmentsDisabled: boolean;
+  /** Viewer: поля и поиск только для чтения. */
+  readOnly?: boolean;
   onChange: (patch: Partial<Product>) => void;
   onAddProductAttachment: (meta: AttachmentMeta, blob: Blob) => Promise<void>;
   onRemoveProductAttachment: (id: string) => Promise<void>;
@@ -52,6 +54,7 @@ export default function ProductFields({
   percent,
   errors,
   attachmentsDisabled,
+  readOnly = false,
   onChange,
   onAddProductAttachment,
   onRemoveProductAttachment,
@@ -61,6 +64,7 @@ export default function ProductFields({
   const [previewOpen, setPreviewOpen] = useState(false);
 
   function handleFormulaChange(formula: string) {
+    if (readOnly) return;
     const computed = molarMassFromFormula(formula);
     const canAutofill =
       computed !== null && (product.molarMass === null || product.molarMass === autoMass);
@@ -76,6 +80,7 @@ export default function ProductFields({
   }
 
   async function handleLookup() {
+    if (readOnly) return;
     if (!isValidCas(product.cas)) {
       setLookup({ status: 'error', message: 'Проверьте формат CAS: например, 50-78-2' });
       return;
@@ -124,6 +129,7 @@ export default function ProductFields({
             type="text"
             value={product.formula}
             placeholder="C9H8O4"
+            disabled={readOnly}
             onChange={(event) => handleFormulaChange(event.target.value)}
           />
           {product.formula.trim().length > 0 && (
@@ -142,6 +148,7 @@ export default function ProductFields({
               className="tabular-nums"
               value={product.cas}
               placeholder="50-78-2"
+              disabled={readOnly}
               onChange={(event) => onChange({ cas: event.target.value })}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') {
@@ -156,7 +163,7 @@ export default function ProductFields({
               size="icon-sm"
               title="Найти в PubChem"
               aria-label="Найти продукт в PubChem"
-              disabled={lookup?.status === 'loading'}
+              disabled={readOnly || lookup?.status === 'loading'}
               onClick={() => void handleLookup()}
             >
               <Search />
@@ -187,6 +194,7 @@ export default function ProductFields({
             inputMode="decimal"
             value={numberToString(product.molarMass)}
             placeholder="180.16"
+            disabled={readOnly}
             aria-invalid={Boolean(errors['product.molarMass'])}
             onChange={(event) => {
               setAutoMass(null);
@@ -210,12 +218,14 @@ export default function ProductFields({
               inputMode="decimal"
               value={numberToString(product.actualYield)}
               placeholder="7.50"
+              disabled={readOnly}
               aria-invalid={Boolean(errors['product.actualYield'])}
               onChange={(event) => onChange({ actualYield: toNumberOrNull(event.target.value) })}
             />
             <Select
               value={unitValue}
               onValueChange={(value) => onChange({ actualYieldUnit: value as MassUnit })}
+              disabled={readOnly}
             >
               <SelectTrigger
                 className="w-[76px] px-2"
@@ -320,6 +330,7 @@ export default function ProductFields({
         <Attachments
           attachments={product.productAttachments}
           disabled={attachmentsDisabled}
+          readOnly={readOnly}
           onAdd={onAddProductAttachment}
           onRemove={onRemoveProductAttachment}
         />

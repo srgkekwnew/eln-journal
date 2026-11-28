@@ -6,6 +6,7 @@ import {
   mapDataError,
   mapExperimentRow,
   mapReagentRow,
+  mapShareStatus,
   normalizeAttachment,
   normalizeExperiment,
   toAttachmentRow,
@@ -14,6 +15,8 @@ import {
   type ExperimentRow,
 } from './storage';
 
+const OWNER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const COLLEAGUE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const REAGENT_ID_1 = '11111111-1111-4111-8111-111111111111';
 const REAGENT_ID_2 = '22222222-2222-4222-8222-222222222222';
 const PRODUCT_ID = '33333333-3333-4333-8333-333333333333';
@@ -23,6 +26,7 @@ const ATTACHMENT_ID = '55555555-5555-4555-8555-555555555555';
 function row(): ExperimentRow {
   return {
     id: EXPERIMENT_ID,
+    user_id: OWNER_ID,
     title: 'Синтез аспирина',
     experiment_date: '2026-11-12',
     status: 'done',
@@ -119,6 +123,73 @@ describe('маппинг строк Supabase → модель', () => {
     expect(experiment.temperatureC).toBe(70);
     expect(experiment.createdAt).toBe('2026-11-12T11:58:03.112Z');
     expect(experiment.updatedAt).toBe('2026-11-12T14:31:47.905Z');
+    expect(experiment.ownerId).toBe(OWNER_ID);
+    expect(experiment.isShared).toBe(false);
+  });
+
+  it('помечает чужую запись как совместную', () => {
+    const experiment = mapExperimentRow(row(), COLLEAGUE_ID);
+
+    expect(experiment.ownerId).toBe(OWNER_ID);
+    expect(experiment.isShared).toBe(true);
+  });
+
+  it('не считает запись совместной для её владельца', () => {
+    const experiment = mapExperimentRow(row(), OWNER_ID);
+
+    expect(experiment.isShared).toBe(false);
+    expect(experiment.sharedRole).toBeNull();
+  });
+
+  it('читает роль viewer из experiment_collaborators', () => {
+    const experiment = mapExperimentRow(
+      {
+        ...row(),
+        experiment_collaborators: [{ user_id: COLLEAGUE_ID, role: 'viewer' }],
+      },
+      COLLEAGUE_ID,
+    );
+
+    expect(experiment.isShared).toBe(true);
+    expect(experiment.sharedRole).toBe('viewer');
+  });
+
+  it('читает роль editor из experiment_collaborators', () => {
+    const experiment = mapExperimentRow(
+      {
+        ...row(),
+        experiment_collaborators: [{ user_id: COLLEAGUE_ID, role: 'editor' }],
+      },
+      COLLEAGUE_ID,
+    );
+
+    expect(experiment.isShared).toBe(true);
+    expect(experiment.sharedRole).toBe('editor');
+  });
+
+  it('не берёт роль другого соавтора, если я владелец', () => {
+    const experiment = mapExperimentRow(
+      {
+        ...row(),
+        experiment_collaborators: [{ user_id: COLLEAGUE_ID, role: 'viewer' }],
+      },
+      OWNER_ID,
+    );
+
+    expect(experiment.isShared).toBe(false);
+    expect(experiment.sharedRole).toBeNull();
+  });
+
+  it('неизвестную роль у совместной записи считает editor', () => {
+    const experiment = mapExperimentRow(
+      {
+        ...row(),
+        experiment_collaborators: [{ user_id: COLLEAGUE_ID, role: null }],
+      },
+      COLLEAGUE_ID,
+    );
+
+    expect(experiment.sharedRole).toBe('editor');
   });
 
   it('сортирует реагенты по position, а не по порядку ответа', () => {
@@ -195,9 +266,10 @@ describe('маппинг строк Supabase → модель', () => {
 
 describe('нормализация старых и неполных записей', () => {
   it('чинит статус, единицы и отсутствующие поля', () => {
-    const source = makeExperiment();
+    const source = makeExperiment(OWNER_ID);
     source.status = 'unknown' as never;
     source.observations = 42 as never;
+    source.isShared = true;
     source.reagents = [
       {
         ...createReagent(),
@@ -211,6 +283,9 @@ describe('нормализация старых и неполных записе
 
     expect(normalized.status).toBe('draft');
     expect(normalized.observations).toBe('');
+    expect(normalized.ownerId).toBe(OWNER_ID);
+    expect(normalized.isShared).toBe(true);
+    expect(normalized.sharedRole).toBe('editor');
     expect(normalized.reagents[0].massUnit).toBe('g');
     expect(normalized.reagents[0].volumeUnit).toBe('ml');
     expect(normalized.reagents[0].formula).toBe('H2O');
@@ -221,14 +296,32 @@ describe('нормализация старых и неполных записе
     expect(isExperiment({ id: 'x' })).toBe(false);
     expect(isExperiment(null)).toBe(false);
   });
+
+  it('нормализует sharedRole и не оставляет роль у своей записи', () => {
+    const shared = makeExperiment(OWNER_ID);
+    shared.isShared = true;
+    shared.sharedRole = 'viewer';
+    expect(normalizeExperiment(shared).sharedRole).toBe('viewer');
+
+    const invalid = makeExperiment(OWNER_ID);
+    invalid.isShared = true;
+    invalid.sharedRole = 'admin' as never;
+    expect(normalizeExperiment(invalid).sharedRole).toBe('editor');
+
+    const own = makeExperiment(OWNER_ID);
+    own.isShared = false;
+    own.sharedRole = 'viewer';
+    expect(normalizeExperiment(own).sharedRole).toBeNull();
+  });
 });
 
 describe('маппинг модели → строки Supabase', () => {
   it('сохраняет uuid реагента и выставляет position', () => {
     const reagent = { ...createReagent(), id: REAGENT_ID_1, formula: 'H2O' };
-    const row = toReagentRow(EXPERIMENT_ID, reagent, 3);
+    const row = toReagentRow(EXPERIMENT_ID, OWNER_ID, reagent, 3);
 
     expect(row.id).toBe(REAGENT_ID_1);
+    expect(row.user_id).toBe(OWNER_ID);
     expect(row.experiment_id).toBe(EXPERIMENT_ID);
     expect(row.position).toBe(3);
     expect(row.formula).toBe('H2O');
@@ -236,7 +329,7 @@ describe('маппинг модели → строки Supabase', () => {
   });
 
   it('не отправляет в базу вычисляемые поля', () => {
-    const row = toProductRow(EXPERIMENT_ID, {
+    const row = toProductRow(EXPERIMENT_ID, OWNER_ID, {
       formula: 'C9H8O4',
       cas: '50-78-2',
       pubchemCid: 2244,
@@ -247,6 +340,7 @@ describe('маппинг модели → строки Supabase', () => {
     });
 
     expect(row).toMatchObject({
+      user_id: OWNER_ID,
       experiment_id: EXPERIMENT_ID,
       formula: 'C9H8O4',
       actual_yield: 7.5,
@@ -259,6 +353,7 @@ describe('маппинг модели → строки Supabase', () => {
     expect(() =>
       toAttachmentRow({
         experimentId: EXPERIMENT_ID,
+        ownerId: OWNER_ID,
         productId: null,
         scope: 'experiment',
         attachment: {
@@ -273,6 +368,7 @@ describe('маппинг модели → строки Supabase', () => {
 
     const result = toAttachmentRow({
       experimentId: EXPERIMENT_ID,
+      ownerId: OWNER_ID,
       productId: PRODUCT_ID,
       scope: 'product',
       attachment: {
@@ -286,6 +382,7 @@ describe('маппинг модели → строки Supabase', () => {
     });
 
     expect(result).toMatchObject({
+      user_id: OWNER_ID,
       experiment_id: EXPERIMENT_ID,
       product_id: PRODUCT_ID,
       scope: 'product',
@@ -313,5 +410,72 @@ describe('ошибки Supabase → текст для пользователя',
 
   it('использует запасной текст для неизвестной ошибки', () => {
     expect(mapDataError({ code: 'XX000' }, 'Свой текст')).toBe('Свой текст');
+  });
+
+  it('подсказывает применить 04_collaboration.sql, если RPC не найдена', () => {
+    expect(mapDataError({ code: 'PGRST202' })).toContain('04_collaboration.sql');
+  });
+
+  it('подсказывает применить 05_roles.sql, если нет колонки role', () => {
+    expect(
+      mapDataError({
+        code: '42703',
+        message: 'column experiment_collaborators.role does not exist',
+      }),
+    ).toContain('05_roles.sql');
+  });
+});
+
+describe('приглашение соавтора: коды RPC → сообщения', () => {
+  it('успех и повторное приглашение — зелёные сообщения', () => {
+    expect(mapShareStatus('ok', ' Boris@Example.Test ').success).toContain(
+      'boris@example.test',
+    );
+    expect(mapShareStatus('already_shared', 'boris@example.test').success).toContain(
+      'уже есть доступ',
+    );
+  });
+
+  it('различает выдачу прав viewer и editor', () => {
+    expect(mapShareStatus('ok', 'boris@example.test', 'viewer').success).toContain(
+      'только просматривать',
+    );
+    expect(mapShareStatus('ok', 'boris@example.test', 'editor').success).toContain(
+      'редактировать',
+    );
+  });
+
+  it('сообщает об изменении роли при повторном приглашении', () => {
+    expect(mapShareStatus('updated', 'boris@example.test', 'viewer').success).toContain(
+      'Права обновлены',
+    );
+    expect(mapShareStatus('updated', 'boris@example.test', 'viewer').success).toContain(
+      'только просматривать',
+    );
+    expect(mapShareStatus('updated', 'boris@example.test', 'editor').success).toContain(
+      'редактировать',
+    );
+  });
+
+  it('объясняет неверную роль', () => {
+    expect(mapShareStatus('invalid_role', 'boris@example.test').error).toContain(
+      'уровень доступа',
+    );
+  });
+
+  it('ненайденный пользователь — ошибка', () => {
+    const result = mapShareStatus('user_not_found', 'nobody@example.test');
+
+    expect(result.success).toBeNull();
+    expect(result.error).toContain('не найден');
+  });
+
+  it('своя запись и чужая запись — ошибки', () => {
+    expect(mapShareStatus('self', 'anna@example.test').error).toContain('собственный');
+    expect(mapShareStatus('not_owner', 'anna@example.test').error).toContain('владелец');
+  });
+
+  it('неизвестный код не оставляет пользователя без сообщения', () => {
+    expect(mapShareStatus('something_new', 'anna@example.test').error).toBeTruthy();
   });
 });

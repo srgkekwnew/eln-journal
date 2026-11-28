@@ -10,13 +10,14 @@ function makeReagent(patch: Partial<Reagent> = {}): Reagent {
   return { ...createReagent(), id: 'reagent-1', ...patch };
 }
 
-function render(reagents: Reagent[]): string {
+function render(reagents: Reagent[], readOnly = false): string {
   return renderToStaticMarkup(
     <ReagentTable
       reagents={reagents}
       errors={{}}
       canAdd
       limitingId={null}
+      readOnly={readOnly}
       onChange={noop}
       onAdd={noop}
       onRemove={noop}
@@ -40,5 +41,13 @@ describe('ReagentTable', () => {
 
     expect(html).not.toContain('Открыть структуру');
     expect(html).toContain('Структура появится после поиска по CAS');
+  });
+
+  it('в режиме просмотра блокирует поля и добавление', () => {
+    const html = render([makeReagent({ formula: 'H2O' })], true);
+
+    expect(html).toContain('Режим просмотра: таблица доступна только для чтения.');
+    expect(html).toMatch(/<input[^>]*disabled[^>]*aria-label="Формула реагента 1"/);
+    expect(html).toMatch(/<input[^>]*disabled[^>]*aria-label="CAS реагента 1"/);
   });
 });

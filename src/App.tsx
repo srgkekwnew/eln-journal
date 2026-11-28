@@ -6,6 +6,7 @@ import ExperimentEditor from './components/ExperimentEditor';
 import ExperimentList from './components/ExperimentList';
 import LoginScreen from './components/LoginScreen';
 import Logo from './components/Logo';
+import ShareDialog from './components/ShareDialog';
 import { Button } from './components/ui/button';
 import {
   clearLegacyAuthKeys,
@@ -18,6 +19,7 @@ import { createExperiment, createProduct, createReagent, MAX_REAGENTS } from './
 import { copyAttachmentFile, deleteAttachment, uploadAttachment } from './files';
 import { duplicateExperiment } from './duplicate';
 import { canLeaveExperiment } from './navigation';
+import { isViewer } from './permissions';
 import { filterExperiments } from './search';
 import {
   createExperiment as createExperimentRecord,
@@ -109,6 +111,7 @@ export default function App() {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [mobileView, setMobileView] = useState<'list' | 'editor'>('list');
+  const [shareOpen, setShareOpen] = useState(false);
   const isMobile = useIsMobile();
   const themeTransition = useRef<(() => void) | null>(null);
 
@@ -194,6 +197,12 @@ export default function App() {
     [],
   );
 
+  // Диалог «Поделиться» относится к конкретной записи: при переключении
+  // и закрытии редактора его нужно закрыть.
+  useEffect(() => {
+    setShareOpen(false);
+  }, [draft?.id]);
+
   const visibleExperiments = useMemo(
     () => filterExperiments(experiments, query, statusFilter),
     [experiments, query, statusFilter],
@@ -266,19 +275,21 @@ export default function App() {
   }
 
   function startNew() {
-    if (!confirmDiscard()) return;
-    setDraft(createExperiment());
+    if (!confirmDiscard() || !session) return;
+    setDraft(createExperiment(session.userId));
     setErrors({});
     setDirty(false);
     setMobileView('editor');
   }
 
   function patchDraft(patch: Partial<Experiment>) {
+    if (!draft || isViewer(draft)) return;
     setDraft((current) => (current ? { ...current, ...patch } : current));
     setDirty(true);
   }
 
   function patchReagent(id: string, patch: Partial<Reagent>) {
+    if (!draft || isViewer(draft)) return;
     setDraft((current) => {
       if (!current) return current;
       return {
@@ -292,6 +303,7 @@ export default function App() {
   }
 
   function addReagent() {
+    if (!draft || isViewer(draft)) return;
     setDraft((current) => {
       if (!current || current.reagents.length >= MAX_REAGENTS) return current;
       return { ...current, reagents: [...current.reagents, createReagent()] };
@@ -300,6 +312,7 @@ export default function App() {
   }
 
   function removeReagent(id: string) {
+    if (!draft || isViewer(draft)) return;
     setDraft((current) => {
       if (!current) return current;
       return { ...current, reagents: current.reagents.filter((reagent) => reagent.id !== id) };
@@ -308,6 +321,7 @@ export default function App() {
   }
 
   function reorderReagents(fromId: string, toId: string) {
+    if (!draft || isViewer(draft)) return;
     setDraft((current) => {
       if (!current) return current;
 
@@ -324,6 +338,7 @@ export default function App() {
   }
 
   function patchProduct(patch: Partial<Product>) {
+    if (!draft || isViewer(draft)) return;
     setDraft((current) =>
       current
         ? { ...current, product: { ...(current.product ?? createProduct()), ...patch } }
@@ -334,12 +349,13 @@ export default function App() {
 
   async function addAttachment(meta: AttachmentMeta, blob: Blob) {
     if (!draft) return;
+    if (isViewer(draft)) throw new Error('У вас режим просмотра: файлы можно только скачать');
     if (!session) throw new Error('Нет активной сессии');
     if (!isPersisted) throw new Error('Сначала сохраните запись, затем прикрепляйте файлы');
 
     const draftId = draft.id;
     const created = await uploadAttachment({
-      userId: session.userId,
+      ownerId: draft.ownerId || session.userId,
       experimentId: draftId,
       productId: null,
       scope: 'experiment',
@@ -356,7 +372,7 @@ export default function App() {
   }
 
   async function removeAttachment(id: string) {
-    if (!draft) return;
+    if (!draft || isViewer(draft)) return;
     const target = draft.attachments.find((attachment) => attachment.id === id);
     if (!target) return;
 
@@ -372,18 +388,20 @@ export default function App() {
 
   async function addProductAttachment(meta: AttachmentMeta, blob: Blob) {
     if (!draft) return;
+    if (isViewer(draft)) throw new Error('У вас режим просмотра: файлы можно только скачать');
     if (!session) throw new Error('Нет активной сессии');
     if (!isPersisted) throw new Error('Сначала сохраните запись, затем прикрепляйте файлы');
 
     const draftId = draft.id;
+    const ownerId = draft.ownerId || session.userId;
     const product = draft.product ?? createProduct();
-    const ensured = await ensureProduct(draftId, product);
+    const ensured = await ensureProduct(draftId, ownerId, product);
     if (ensured.error || !ensured.id) {
       throw new Error(ensured.error ?? 'Не удалось сохранить продукт перед загрузкой файла');
     }
 
     const created = await uploadAttachment({
-      userId: session.userId,
+      ownerId,
       experimentId: draftId,
       productId: ensured.id,
       scope: 'product',
@@ -406,7 +424,7 @@ export default function App() {
   }
 
   async function removeProductAttachment(id: string) {
-    if (!draft?.product) return;
+    if (!draft?.product || isViewer(draft)) return;
     const target = draft.product.productAttachments.find((attachment) => attachment.id === id);
     if (!target) return;
 
@@ -428,7 +446,7 @@ export default function App() {
   async function duplicate() {
     if (!draft || !session) return;
 
-    const copy = duplicateExperiment(draft);
+    const copy = duplicateExperiment(draft, session.userId);
 
     // Несохранённый черновик копируем локально: в базе его ещё нет.
     if (!isPersisted) {
@@ -457,7 +475,7 @@ export default function App() {
     for (const pair of pairs) {
       try {
         const path = await copyAttachmentFile({
-          userId: session.userId,
+          ownerId: session.userId,
           experimentId: copy.id,
           source: pair.source,
           targetId: pair.target.id,
@@ -495,6 +513,10 @@ export default function App() {
 
   async function save() {
     if (!draft || !session || saving) return;
+    if (isViewer(draft)) {
+      setStorageError('У вас режим просмотра. Запись доступна только для чтения');
+      return;
+    }
 
     const nextErrors = validateExperiment(draft);
     setErrors(nextErrors);
@@ -528,6 +550,14 @@ export default function App() {
 
   async function remove() {
     if (!draft || !session) return;
+    if (isViewer(draft)) {
+      setStorageError('У вас режим просмотра. Запись доступна только для чтения');
+      return;
+    }
+    if (draft.ownerId !== session.userId) {
+      setStorageError('Удалить запись может только владелец');
+      return;
+    }
 
     const confirmed = window.confirm('Удалить запись? Действие необратимо.');
     if (!confirmed) return;
@@ -569,6 +599,10 @@ export default function App() {
     return <LoginScreen onLogin={handleLogin} initialError={authError} />;
   }
 
+  // Владелец определяется по ownerId, а не по isShared: так кнопка
+  // «Поделиться» не пропадает из-за устаревшего флага в старых данных.
+  const draftIsOwner = Boolean(draft && draft.ownerId === session.userId);
+
   const listPanel = (
     <ExperimentList
       experiments={visibleExperiments}
@@ -588,6 +622,7 @@ export default function App() {
       draft={draft}
       dirty={dirty}
       saving={saving}
+      isOwner={draftIsOwner}
       attachmentsDisabled={!isPersisted}
       errors={errors}
       onChange={patchDraft}
@@ -601,6 +636,8 @@ export default function App() {
       onAddProductAttachment={addProductAttachment}
       onRemoveProductAttachment={removeProductAttachment}
       onDuplicate={() => void duplicate()}
+      onShare={() => setShareOpen(true)}
+      shareDisabled={!isPersisted}
       onSave={() => void save()}
       onDelete={() => void remove()}
       onBack={handleLogoClick}
@@ -686,6 +723,14 @@ export default function App() {
           {listPanel}
           {editorPanel ?? <Dashboard experiments={experiments} onOpen={openExperiment} />}
         </main>
+      )}
+
+      {draft && draftIsOwner && (
+        <ShareDialog
+          open={shareOpen}
+          onOpenChange={setShareOpen}
+          experimentId={draft.id}
+        />
       )}
     </div>
   );

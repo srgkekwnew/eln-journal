@@ -8,6 +8,7 @@ import type {
   MassUnit,
   Product,
   Reagent,
+  ShareRole,
   Status,
   VolumeUnit,
 } from './types';
@@ -28,16 +29,23 @@ export interface DeleteResult {
   error: string | null;
 }
 
+/** Результат приглашения соавтора. */
+export interface ShareResult {
+  error: string | null;
+  success: string | null;
+}
+
 const STATUSES: readonly Status[] = ['draft', 'in_progress', 'done'];
 const MASS_UNITS: readonly MassUnit[] = ['g', 'mg', 'kg'];
 const VOLUME_UNITS: readonly VolumeUnit[] = ['ml', 'l'];
 const CONC_UNITS: readonly ConcUnit[] = ['mol/l', 'mmol/l'];
+const SHARE_ROLES: readonly ShareRole[] = ['viewer', 'editor'];
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Поля, которые читаем из PostgREST. Явный список не тянет лишние колонки. */
 const EXPERIMENT_SELECT = `
-  id, title, experiment_date, status, temperature_c, duration_note, solvent,
+  id, user_id, title, experiment_date, status, temperature_c, duration_note, solvent,
   atmosphere, observations, conclusion, created_at, updated_at,
   reagents (
     id, position, formula, cas, pubchem_cid, mass, mass_unit, molar_mass,
@@ -49,6 +57,9 @@ const EXPERIMENT_SELECT = `
   ),
   attachments (
     id, product_id, scope, name, mime, size_bytes, storage_path, added_at
+  ),
+  experiment_collaborators (
+    user_id, role
   )
 `;
 
@@ -92,8 +103,15 @@ export interface AttachmentRow {
   added_at: string | null;
 }
 
+/** Строка приглашения: RLS отдаёт соавтору только его собственное приглашение. */
+export interface CollaboratorRow {
+  user_id: string;
+  role: string | null;
+}
+
 export interface ExperimentRow {
   id: string;
+  user_id: string;
   title: string | null;
   experiment_date: string | null;
   status: string | null;
@@ -109,6 +127,11 @@ export interface ExperimentRow {
   /** PostgREST может вернуть объект для связи 1:1 или массив — поддерживаем оба. */
   products: ProductRow | ProductRow[] | null;
   attachments: AttachmentRow[] | null;
+  /**
+   * Приглашения по этой записи. Владелец видит все строки, соавтор — только
+   * свою. Роль текущего пользователя вычисляется в mapExperimentRow.
+   */
+  experiment_collaborators?: CollaboratorRow[] | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -217,10 +240,16 @@ export function normalizeProduct(value: unknown): Product | null {
 export function normalizeExperiment(experiment: Experiment): Experiment {
   const source = experiment as unknown as Record<string, unknown>;
   const now = new Date().toISOString();
+  const isShared = source.isShared === true;
 
   return {
     ...experiment,
     id: stringOrEmpty(source.id) || `experiment-${Math.random().toString(36).slice(2, 10)}`,
+    ownerId: stringOrEmpty(source.ownerId),
+    isShared,
+    // У совместной записи без известной роли сохраняем прежнее поведение —
+    // editor; у собственной записи роли нет.
+    sharedRole: isShared ? pick(source.sharedRole, SHARE_ROLES, 'editor') : null,
     title: stringOrEmpty(source.title),
     date: stringOrEmpty(source.date),
     status: pick(source.status, STATUSES, 'draft'),
@@ -295,8 +324,15 @@ export function mapProductRow(row: ProductRow, productAttachments: AttachmentMet
   };
 }
 
-/** Строка вложенного select → эксперимент приложения. */
-export function mapExperimentRow(row: ExperimentRow): Experiment {
+/**
+ * Строка вложенного select → эксперимент приложения.
+ * `currentUserId` нужен, чтобы отличить свою запись от совместной.
+ */
+export function mapExperimentRow(
+  row: ExperimentRow,
+  currentUserId: string | null = null,
+): Experiment {
+  const ownerId = stringOrEmpty(row.user_id);
   const rawAttachments = Array.isArray(row.attachments) ? row.attachments : [];
   const productRow = Array.isArray(row.products)
     ? (row.products[0] ?? null)
@@ -319,8 +355,24 @@ export function mapExperimentRow(row: ExperimentRow): Experiment {
     .sort((left, right) => left.position - right.position)
     .map(mapReagentRow);
 
+  const collaboratorRows = Array.isArray(row.experiment_collaborators)
+    ? row.experiment_collaborators
+    : [];
+  const isShared = Boolean(currentUserId && ownerId && ownerId !== currentUserId);
+  const ownInvitation = currentUserId
+    ? collaboratorRows.find((collaborator) => collaborator.user_id === currentUserId)
+    : undefined;
+  // Неизвестная/отсутствующая роль у совместной записи — editor: это значение
+  // по умолчанию колонки и поведение до появления ролей.
+  const sharedRole = isShared
+    ? pick(ownInvitation?.role, SHARE_ROLES, 'editor')
+    : null;
+
   return normalizeExperiment({
     id: row.id,
+    ownerId,
+    isShared,
+    sharedRole,
     title: stringOrEmpty(row.title),
     date: stringOrEmpty(row.experiment_date),
     status: pick(row.status, STATUSES, 'draft'),
@@ -342,14 +394,19 @@ function byAddedAt(left: AttachmentRow, right: AttachmentRow): number {
   return stringOrEmpty(left.added_at).localeCompare(stringOrEmpty(right.added_at));
 }
 
-/** Реагент → строка для insert/upsert. Порядок задаётся position. */
+/**
+ * Реагент → строка для insert/upsert. Порядок задаётся position.
+ * `user_id` — всегда владелец эксперимента: этого требует составной FK.
+ */
 export function toReagentRow(
   experimentId: string,
+  ownerId: string,
   reagent: Reagent,
   position: number,
 ): Record<string, unknown> {
   return {
     id: ensureUuid(reagent.id),
+    user_id: ownerId,
     experiment_id: experimentId,
     position,
     formula: reagent.formula,
@@ -369,9 +426,14 @@ export function toReagentRow(
   };
 }
 
-/** Продукт → строка для insert/upsert. */
-export function toProductRow(experimentId: string, product: Product): Record<string, unknown> {
+/** Продукт → строка для insert/upsert. `user_id` — владелец эксперимента. */
+export function toProductRow(
+  experimentId: string,
+  ownerId: string,
+  product: Product,
+): Record<string, unknown> {
   return {
+    user_id: ownerId,
     experiment_id: experimentId,
     formula: product.formula,
     cas: product.cas,
@@ -385,17 +447,19 @@ export function toProductRow(experimentId: string, product: Product): Record<str
 /** Метаданные вложения → строка таблицы attachments. */
 export function toAttachmentRow(input: {
   experimentId: string;
+  ownerId: string;
   productId: string | null;
   scope: 'experiment' | 'product';
   attachment: AttachmentMeta;
 }): Record<string, unknown> {
-  const { experimentId, productId, scope, attachment } = input;
+  const { experimentId, ownerId, productId, scope, attachment } = input;
   if (!attachment.storagePath) {
     throw new Error('Не найден путь файла в Supabase Storage');
   }
 
   return {
     id: ensureUuid(attachment.id),
+    user_id: ownerId,
     experiment_id: experimentId,
     product_id: productId,
     scope,
@@ -454,22 +518,139 @@ export function mapDataError(
     return 'Запись не найдена. Обновите страницу';
   }
 
+  // Старая схема без experiment_collaborators.role: подсказываем миграцию.
+  if (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    (message.includes('experiment_collaborators') && message.includes('role'))
+  ) {
+    return 'Схема базы устарела. Примените supabase/05_roles.sql';
+  }
+
+  if (
+    code === 'PGRST202' ||
+    message.includes('could not find the function') ||
+    message.includes('function public.share_experiment')
+  ) {
+    return 'Серверная функция не найдена. Примените supabase/04_collaboration.sql, затем supabase/05_roles.sql';
+  }
+
   return fallback;
 }
 
-/** Загружает записи только текущего пользователя (RLS + явный фильтр). */
-export async function loadExperiments(userId: string): Promise<LoadResult> {
+/**
+ * Переводит код, который вернула RPC share_experiment, в сообщение интерфейса.
+ * Отдельная чистая функция — её удобно тестировать без Supabase.
+ */
+export function mapShareStatus(
+  status: unknown,
+  email: string,
+  role: ShareRole = 'editor',
+): ShareResult {
+  const address = email.trim().toLowerCase() || 'этот email';
+  const canEdit = role === 'editor';
+
+  switch (status) {
+    case 'ok':
+      return {
+        error: null,
+        success: canEdit
+          ? `Доступ открыт: ${address} может просматривать и редактировать запись.`
+          : `Доступ открыт: ${address} может только просматривать запись.`,
+      };
+    case 'updated':
+      return {
+        error: null,
+        success: canEdit
+          ? `Права обновлены: ${address} теперь может просматривать и редактировать запись.`
+          : `Права обновлены: ${address} теперь может только просматривать запись.`,
+      };
+    case 'already_shared':
+      return {
+        error: null,
+        success: canEdit
+          ? `У пользователя ${address} уже есть доступ к этой записи с правом редактирования.`
+          : `У пользователя ${address} уже есть доступ к этой записи только для просмотра.`,
+      };
+    case 'invalid_role':
+      return {
+        error: 'Выберите уровень доступа: «Редактирование» или «Только просмотр».',
+        success: null,
+      };
+    case 'user_not_found':
+      return {
+        error: `Пользователь с email ${address} не найден. Он должен сначала зарегистрироваться в LabProb.`,
+        success: null,
+      };
+    case 'self':
+      return { error: 'Это ваш собственный эксперимент.', success: null };
+    case 'not_owner':
+      return { error: 'Поделиться записью может только её владелец.', success: null };
+    case 'not_found':
+      return { error: 'Эксперимент не найден. Обновите страницу.', success: null };
+    case 'invalid_email':
+      return { error: 'Проверьте email: например, anna@example.test', success: null };
+    case 'not_authenticated':
+      return { error: 'Сессия истекла. Войдите заново.', success: null };
+    default:
+      return { error: 'Не удалось поделиться записью. Попробуйте ещё раз.', success: null };
+  }
+}
+
+/** Приглашает зарегистрированного пользователя по email через RPC. */
+export async function shareExperiment(
+  experimentId: string,
+  colleagueEmail: string,
+  role: ShareRole = 'editor',
+): Promise<ShareResult> {
+  const email = colleagueEmail.trim().toLowerCase();
+
+  try {
+    const { data, error } = await getSupabase().rpc('share_experiment', {
+      p_experiment_id: experimentId,
+      p_email: email,
+      p_role: role,
+    });
+
+    if (error) {
+      return {
+        error: mapDataError(error, 'Не удалось поделиться записью. Попробуйте ещё раз.'),
+        success: null,
+      };
+    }
+
+    return mapShareStatus(data, email, role);
+  } catch (error) {
+    return {
+      error: mapDataError(error, 'Не удалось поделиться записью. Попробуйте ещё раз.'),
+      success: null,
+    };
+  }
+}
+
+/**
+ * Загружает свои и совместные записи.
+ *
+ * Явного фильтра `.eq('user_id')` здесь нет намеренно: RLS через
+ * `can_access_experiment` возвращает и собственные эксперименты, и те, где
+ * текущий пользователь есть в `experiment_collaborators`. Это JOIN на стороне
+ * базы; клиентский фильтр по user_id скрыл бы совместные записи.
+ * `currentUserId` нужен только для вычисления `isShared`.
+ */
+export async function loadExperiments(currentUserId: string): Promise<LoadResult> {
   try {
     const { data, error } = await getSupabase()
       .from('experiments')
       .select(EXPERIMENT_SELECT)
-      .eq('user_id', userId)
       .order('updated_at', { ascending: false });
 
     if (error) return { experiments: [], error: mapDataError(error) };
 
     const rows = (data ?? []) as unknown as ExperimentRow[];
-    return { experiments: rows.map(mapExperimentRow), error: null };
+    return {
+      experiments: rows.map((row) => mapExperimentRow(row, currentUserId)),
+      error: null,
+    };
   } catch (error) {
     return { experiments: [], error: mapDataError(error) };
   }
@@ -485,11 +666,15 @@ export async function createExperiment(
 ): Promise<SaveResult> {
   const supabase = getSupabase();
   const experimentId = ensureUuid(experiment.id);
+  // Новый эксперимент всегда принадлежит текущему пользователю. Если это
+  // копия совместной записи, App уже передал ownerId = session.userId.
+  const ownerId = experiment.ownerId || userId;
 
   const { data: parent, error } = await supabase
     .from('experiments')
     .insert({
       id: experimentId,
+      user_id: ownerId,
       title: experiment.title.trim(),
       experiment_date: experiment.date,
       status: experiment.status,
@@ -500,7 +685,7 @@ export async function createExperiment(
       observations: experiment.observations,
       conclusion: experiment.conclusion,
     })
-    .select('id, created_at, updated_at')
+    .select('id, user_id, created_at, updated_at')
     .single();
 
   if (error || !parent) {
@@ -509,7 +694,7 @@ export async function createExperiment(
 
   try {
     const reagentRows = experiment.reagents.map((reagent, position) =>
-      toReagentRow(experimentId, reagent, position),
+      toReagentRow(experimentId, ownerId, reagent, position),
     );
 
     if (reagentRows.length > 0) {
@@ -521,7 +706,7 @@ export async function createExperiment(
     if (experiment.product) {
       const { data: productRow, error: productError } = await supabase
         .from('products')
-        .insert(toProductRow(experimentId, experiment.product))
+        .insert(toProductRow(experimentId, ownerId, experiment.product))
         .select('id')
         .single();
       if (productError) throw productError;
@@ -532,6 +717,7 @@ export async function createExperiment(
       ...experiment.attachments.map((attachment) =>
         toAttachmentRow({
           experimentId,
+          ownerId,
           productId: null,
           scope: 'experiment',
           attachment,
@@ -540,6 +726,7 @@ export async function createExperiment(
       ...(experiment.product?.productAttachments ?? []).map((attachment) =>
         toAttachmentRow({
           experimentId,
+          ownerId,
           productId,
           scope: 'product',
           attachment,
@@ -556,6 +743,9 @@ export async function createExperiment(
       experiment: {
         ...experiment,
         id: experimentId,
+        ownerId: String(parent.user_id ?? ownerId),
+        isShared: false,
+        sharedRole: null,
         title: experiment.title.trim(),
         reagents: experiment.reagents.map((reagent, position) => ({
           ...reagent,
@@ -583,6 +773,8 @@ export async function updateExperiment(
 ): Promise<SaveResult> {
   const supabase = getSupabase();
   const experimentId = experiment.id;
+  // Для совместной записи ownerId — владелец, а не текущий соавтор.
+  const ownerId = experiment.ownerId || userId;
 
   const { data: parent, error } = await supabase
     .from('experiments')
@@ -598,7 +790,8 @@ export async function updateExperiment(
       conclusion: experiment.conclusion,
     })
     .eq('id', experimentId)
-    .eq('user_id', userId)
+    // Без .eq('user_id'): соавтор тоже должен сохранять изменения.
+    // Доступ проверяет RLS-политика experiments_update_access.
     .select('id, updated_at')
     .maybeSingle();
 
@@ -609,7 +802,7 @@ export async function updateExperiment(
 
   try {
     const reagentRows = experiment.reagents.map((reagent, position) =>
-      toReagentRow(experimentId, reagent, position),
+      toReagentRow(experimentId, ownerId, reagent, position),
     );
     const reagentIds = reagentRows.map((row) => String(row.id));
 
@@ -636,7 +829,7 @@ export async function updateExperiment(
     if (experiment.product) {
       const { error: productError } = await supabase
         .from('products')
-        .upsert(toProductRow(experimentId, experiment.product), {
+        .upsert(toProductRow(experimentId, ownerId, experiment.product), {
           onConflict: 'experiment_id',
         });
       if (productError) throw productError;
@@ -648,9 +841,14 @@ export async function updateExperiment(
       if (productError) throw productError;
     }
 
+    const isShared = Boolean(ownerId && ownerId !== userId);
+
     return {
       experiment: {
         ...experiment,
+        ownerId,
+        isShared,
+        sharedRole: isShared ? experiment.sharedRole : null,
         title: experiment.title.trim(),
         reagents: experiment.reagents.map((reagent, position) => ({
           ...reagent,
@@ -675,13 +873,17 @@ export async function deleteExperiment(userId: string, experimentId: string): Pr
     .eq('experiment_id', experimentId)
     .eq('user_id', userId);
 
-  const { error } = await supabase
+  const { data: deleted, error } = await supabase
     .from('experiments')
     .delete()
     .eq('id', experimentId)
-    .eq('user_id', userId);
+    .eq('user_id', userId)
+    .select('id');
 
   if (error) return { error: mapDataError(error) };
+  if (!deleted || deleted.length === 0) {
+    return { error: 'Удалить запись может только владелец' };
+  }
 
   const paths = (files ?? [])
     .map((file) => (typeof file?.storage_path === 'string' ? file.storage_path : ''))
@@ -697,12 +899,15 @@ export async function deleteExperiment(userId: string, experimentId: string): Pr
 /** Создаёт или обновляет строку продукта; нужна перед загрузкой файла продукта. */
 export async function ensureProduct(
   experimentId: string,
+  ownerId: string,
   product: Product,
 ): Promise<{ id: string | null; error: string | null }> {
   try {
     const { data, error } = await getSupabase()
       .from('products')
-      .upsert(toProductRow(experimentId, product), { onConflict: 'experiment_id' })
+      .upsert(toProductRow(experimentId, ownerId, product), {
+        onConflict: 'experiment_id',
+      })
       .select('id')
       .single();
 

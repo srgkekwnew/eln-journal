@@ -4,10 +4,12 @@ import {
   Calculator,
   ClipboardList,
   Copy,
+  Eye,
   FlaskConical,
   NotebookPen,
   Paperclip,
   Thermometer,
+  Users,
   type LucideIcon,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -25,17 +27,21 @@ import { summarizeYield } from '../calculations';
 import { createProduct, MAX_REAGENTS } from '../factory';
 import { formatDateTime } from '../format';
 import { numberToString, toNumberOrNull } from '../inputs';
+import { isViewer } from '../permissions';
 import type { AttachmentMeta, Experiment, Product, Reagent, Status } from '../types';
 import type { ValidationErrors } from '../validation';
 import Attachments from './Attachments';
 import ProductFields from './ProductFields';
 import ReagentTable from './ReagentTable';
+import SharedBadge from './SharedBadge';
 import StatusBadge, { STATUS_OPTIONS } from './StatusBadge';
 
 interface Props {
   draft: Experiment;
   dirty: boolean;
   saving: boolean;
+  /** Текущий пользователь — владелец записи (а не соавтор). */
+  isOwner: boolean;
   /** У несохранённой записи нет experiment_id — файлы прикреплять нельзя. */
   attachmentsDisabled: boolean;
   errors: ValidationErrors;
@@ -50,6 +56,9 @@ interface Props {
   onAddProductAttachment: (meta: AttachmentMeta, blob: Blob) => Promise<void>;
   onRemoveProductAttachment: (id: string) => Promise<void>;
   onDuplicate: () => void;
+  onShare: () => void;
+  /** У несохранённой записи нет id — приглашение недоступно. */
+  shareDisabled: boolean;
   onSave: () => void;
   onDelete: () => void;
   /** Возврат к списку на телефоне; на десктопе кнопка скрыта. */
@@ -80,6 +89,7 @@ export default function ExperimentEditor({
   draft,
   dirty,
   saving,
+  isOwner,
   attachmentsDisabled,
   errors,
   onChange,
@@ -93,6 +103,8 @@ export default function ExperimentEditor({
   onAddProductAttachment,
   onRemoveProductAttachment,
   onDuplicate,
+  onShare,
+  shareDisabled,
   onSave,
   onDelete,
   onBack,
@@ -100,6 +112,12 @@ export default function ExperimentEditor({
   const statusValue = STATUS_OPTIONS.some((option) => option.value === draft.status)
     ? draft.status
     : 'draft';
+
+  // Владелец всегда может управлять записью, даже если в старых данных
+  // isShared/sharedRole оказались устаревшими. Viewer определяется только
+  // для соавтора.
+  const readOnly = !isOwner && isViewer(draft);
+  const canManage = isOwner && !readOnly;
 
   const product = draft.product ?? createProduct();
   const { limiting, theoreticalG, percent } = summarizeYield(draft.reagents, draft.product);
@@ -110,7 +128,7 @@ export default function ExperimentEditor({
       className="flex min-w-0 flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
-        onSave();
+        if (!readOnly) onSave();
       }}
     >
       <section className="sticky top-0 z-20 rounded-lg border border-border bg-card md:static">
@@ -129,24 +147,46 @@ export default function ExperimentEditor({
             </Button>
             <h2 className="text-[15px] font-semibold">Запись</h2>
             <StatusBadge status={draft.status} />
+            {!isOwner && <SharedBadge experiment={draft} />}
             {dirty && <span className="text-xs font-semibold text-warning">● не сохранено</span>}
           </div>
           <div className="grid grid-cols-2 gap-2 md:flex md:flex-wrap md:items-center">
-            <Button
-              type="submit"
-              className="col-span-2 md:col-span-1"
-              disabled={yieldInvalid || saving}
-              title={
-                yieldInvalid
-                  ? 'Выход больше 100% — исправьте массы, чтобы сохранить запись'
-                  : undefined
-              }
-            >
-              {saving ? 'Сохраняю…' : 'Сохранить'}
-            </Button>
+            {!readOnly && (
+              <Button
+                type="submit"
+                className="col-span-2 md:col-span-1"
+                disabled={yieldInvalid || saving}
+                title={
+                  yieldInvalid
+                    ? 'Выход больше 100% — исправьте массы, чтобы сохранить запись'
+                    : undefined
+                }
+              >
+                {saving ? 'Сохраняю…' : 'Сохранить'}
+              </Button>
+            )}
+            {canManage && (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={saving || shareDisabled}
+                onClick={onShare}
+                title={
+                  shareDisabled
+                    ? 'Сначала сохраните запись, затем приглашайте коллег'
+                    : 'Пригласить коллегу по email'
+                }
+              >
+                <Users />
+                Поделиться
+              </Button>
+            )}
             <Button
               type="button"
               variant="secondary"
+              className={
+                !isOwner || readOnly ? 'col-span-2 md:col-span-1' : undefined
+              }
               disabled={saving}
               onClick={onDuplicate}
               title="Создать копию записи"
@@ -154,12 +194,37 @@ export default function ExperimentEditor({
               <Copy />
               Дублировать
             </Button>
-            <Button type="button" variant="danger" disabled={saving} onClick={onDelete}>
-              Удалить
-            </Button>
+            {canManage && (
+              <Button
+                type="button"
+                variant="danger"
+                className="col-span-2 md:col-span-1"
+                disabled={saving}
+                onClick={onDelete}
+              >
+                Удалить
+              </Button>
+            )}
           </div>
         </div>
+
+        {!isOwner && !readOnly && (
+          <p className="border-t border-divider px-4 py-2.5 text-xs text-muted-foreground sm:px-5">
+            Запись коллеги: вы можете её редактировать. Удалить запись или пригласить
+            соавторов может только владелец.
+          </p>
+        )}
       </section>
+
+      {readOnly && (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-lg border border-primary/30 bg-primary-soft px-4 py-3 text-[13px] text-primary"
+        >
+          <Eye className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <p>У вас режим просмотра. Запись доступна только для чтения.</p>
+        </div>
+      )}
 
       <SectionCard icon={ClipboardList} title="Основное">
         <div className="grid gap-3 md:grid-cols-[minmax(0,2fr)_minmax(150px,1fr)_minmax(150px,1fr)]">
@@ -170,6 +235,7 @@ export default function ExperimentEditor({
               type="text"
               value={draft.title}
               placeholder="Синтез аспирина"
+              disabled={readOnly}
               aria-invalid={Boolean(errors.title)}
               onChange={(event) => onChange({ title: event.target.value })}
             />
@@ -181,7 +247,9 @@ export default function ExperimentEditor({
             <Input
               id="experiment-date"
               type="date"
+              className="w-full min-w-0"
               value={draft.date}
+              disabled={readOnly}
               aria-invalid={Boolean(errors.date)}
               onChange={(event) => onChange({ date: event.target.value })}
             />
@@ -193,6 +261,7 @@ export default function ExperimentEditor({
             <Select
               value={statusValue}
               onValueChange={(value) => onChange({ status: value as Status })}
+              disabled={readOnly}
             >
               <SelectTrigger id="experiment-status">
                 <SelectValue />
@@ -221,6 +290,7 @@ export default function ExperimentEditor({
               inputMode="decimal"
               placeholder="25"
               value={numberToString(draft.temperatureC)}
+              disabled={readOnly}
               aria-invalid={Boolean(errors.temperature)}
               onChange={(event) => onChange({ temperatureC: toNumberOrNull(event.target.value) })}
             />
@@ -234,6 +304,7 @@ export default function ExperimentEditor({
               type="text"
               value={draft.durationNote}
               placeholder="2 ч"
+              disabled={readOnly}
               onChange={(event) => onChange({ durationNote: event.target.value })}
             />
           </div>
@@ -245,6 +316,7 @@ export default function ExperimentEditor({
               type="text"
               value={draft.solvent}
               placeholder="EtOH"
+              disabled={readOnly}
               onChange={(event) => onChange({ solvent: event.target.value })}
             />
           </div>
@@ -256,6 +328,7 @@ export default function ExperimentEditor({
               type="text"
               value={draft.atmosphere}
               placeholder="Ar, колба 100 мл"
+              disabled={readOnly}
               onChange={(event) => onChange({ atmosphere: event.target.value })}
             />
           </div>
@@ -268,6 +341,7 @@ export default function ExperimentEditor({
           errors={errors}
           canAdd={draft.reagents.length < MAX_REAGENTS}
           limitingId={limiting?.id ?? null}
+          readOnly={readOnly}
           onChange={onReagentChange}
           onAdd={onAddReagent}
           onRemove={onRemoveReagent}
@@ -283,6 +357,7 @@ export default function ExperimentEditor({
           percent={percent}
           errors={errors}
           attachmentsDisabled={attachmentsDisabled}
+          readOnly={readOnly}
           onChange={onProductChange}
           onAddProductAttachment={onAddProductAttachment}
           onRemoveProductAttachment={onRemoveProductAttachment}
@@ -299,6 +374,7 @@ export default function ExperimentEditor({
               value={draft.observations}
               placeholder="Что наблюдали: цвет, осадок, выделение газа…"
               aria-label="Ход эксперимента"
+              disabled={readOnly}
               onChange={(event) => onChange({ observations: event.target.value })}
             />
           </div>
@@ -311,6 +387,7 @@ export default function ExperimentEditor({
               value={draft.conclusion}
               placeholder="Итог опыта, масса продукта, замечания…"
               aria-label="Вывод"
+              disabled={readOnly}
               onChange={(event) => onChange({ conclusion: event.target.value })}
             />
           </div>
@@ -321,6 +398,7 @@ export default function ExperimentEditor({
         <Attachments
           attachments={draft.attachments}
           disabled={attachmentsDisabled}
+          readOnly={readOnly}
           onAdd={onAddAttachment}
           onRemove={onRemoveAttachment}
         />

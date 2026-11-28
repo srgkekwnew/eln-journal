@@ -49,10 +49,13 @@ export function createProduct(): Product {
   };
 }
 
-export function createExperiment(): Experiment {
+export function createExperiment(ownerId = ''): Experiment {
   const now = new Date().toISOString();
   return {
     id: newId(),
+    ownerId,
+    isShared: false,
+    sharedRole: null,
     title: '',
     date: todayIso(),
     status: 'draft',

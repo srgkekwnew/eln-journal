@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { formatDate } from '../format';
 import { cn } from '@/lib/utils';
 import type { Experiment } from '../types';
+import SharedBadge from './SharedBadge';
 import StatusBadge from './StatusBadge';
 import Statistics from './Statistics';
 
@@ -119,7 +120,10 @@ export default function Dashboard({ experiments, onOpen }: Props) {
                   <span className="text-[15px] font-semibold break-words">
                     {experiment.title.trim() || 'Без названия'}
                   </span>
-                  <StatusBadge status={experiment.status} />
+                  <span className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                    {experiment.isShared && <SharedBadge experiment={experiment} />}
+                    <StatusBadge status={experiment.status} />
+                  </span>
                 </span>
 
                 <span className="text-xs tabular-nums text-muted-foreground">

@@ -57,6 +57,8 @@ interface Props {
   errors: ValidationErrors;
   canAdd: boolean;
   limitingId: string | null;
+  /** Viewer: поля и действия только для чтения. */
+  readOnly?: boolean;
   onChange: (id: string, patch: Partial<Reagent>) => void;
   onAdd: () => void;
   onRemove: (id: string) => void;
@@ -81,6 +83,7 @@ export default function ReagentTable({
   errors,
   canAdd,
   limitingId,
+  readOnly = false,
   onChange,
   onAdd,
   onRemove,
@@ -98,6 +101,7 @@ export default function ReagentTable({
   );
 
   async function handleLookup(reagent: Reagent) {
+    if (readOnly) return;
     if (!isValidCas(reagent.cas)) {
       setLookups((prev) => ({
         ...prev,
@@ -144,6 +148,7 @@ export default function ReagentTable({
   }
 
   function handleFormulaChange(reagent: Reagent, formula: string) {
+    if (readOnly) return;
     const computed = molarMassFromFormula(formula);
     const auto = autoMass[reagent.id];
     const canAutofill =
@@ -165,6 +170,7 @@ export default function ReagentTable({
   }
 
   function handleMolarMassChange(reagent: Reagent, value: number | null) {
+    if (readOnly) return;
     setAutoMass((prev) => {
       if (!(reagent.id in prev)) return prev;
       const next = { ...prev };
@@ -175,6 +181,7 @@ export default function ReagentTable({
   }
 
   function handleDragEnd(event: DragEndEvent) {
+    if (readOnly) return;
     const { active, over } = event;
     if (!over || active.id === over.id) return;
     onReorder(String(active.id), String(over.id));
@@ -227,6 +234,7 @@ export default function ReagentTable({
                       errors={errors}
                       lookup={lookups[reagent.id]}
                       ghsInfo={ghs[reagent.id]}
+                      readOnly={readOnly}
                       onChange={onChange}
                       onFormulaChange={handleFormulaChange}
                       onMolarMassChange={handleMolarMassChange}
@@ -244,15 +252,27 @@ export default function ReagentTable({
       </TooltipProvider>
 
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="button" variant="dashed" size="sm" onClick={onAdd} disabled={!canAdd}>
+        <Button
+          type="button"
+          variant="dashed"
+          size="sm"
+          onClick={onAdd}
+          disabled={!canAdd || readOnly}
+        >
           <Plus />
           Реагент
         </Button>
         <span className="text-xs text-muted-foreground">
-          {canAdd ? 'Максимум 10 реагентов в записи' : 'Достигнут предел — 10 реагентов'}
+          {readOnly
+            ? 'Режим просмотра: таблица доступна только для чтения.'
+            : canAdd
+              ? 'Максимум 10 реагентов в записи'
+              : 'Достигнут предел — 10 реагентов'}
         </span>
         <span className="text-[11px] text-muted-foreground">
-          Порядок строк меняется перетаскиванием за маркер слева.
+          {readOnly
+            ? 'Порядок строк и значения менять нельзя.'
+            : 'Порядок строк меняется перетаскиванием за маркер слева.'}
         </span>
         <span className="text-[11px] text-muted-foreground md:hidden">
           Таблицу можно прокручивать вбок.
@@ -293,6 +313,7 @@ interface RowProps {
   errors: ValidationErrors;
   lookup?: LookupState;
   ghsInfo?: GhsInfo;
+  readOnly: boolean;
   onChange: (id: string, patch: Partial<Reagent>) => void;
   onFormulaChange: (reagent: Reagent, formula: string) => void;
   onMolarMassChange: (reagent: Reagent, value: number | null) => void;
@@ -308,6 +329,7 @@ function SortableReagentRow({
   errors,
   lookup,
   ghsInfo,
+  readOnly,
   onChange,
   onFormulaChange,
   onMolarMassChange,
@@ -317,6 +339,7 @@ function SortableReagentRow({
 }: RowProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: reagent.id,
+    disabled: readOnly,
   });
 
   const style: CSSProperties = {
@@ -349,9 +372,10 @@ function SortableReagentRow({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            className="cursor-grab touch-none rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/20 active:cursor-grabbing"
+            className="cursor-grab touch-none rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/20 active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-50"
             aria-label={`Перетащить реагент ${index + 1}`}
-            title="Перетащить реагент"
+            title={readOnly ? 'Режим просмотра: порядок менять нельзя' : 'Перетащить реагент'}
+            disabled={readOnly}
             {...attributes}
             {...listeners}
           >
@@ -426,6 +450,7 @@ function SortableReagentRow({
           className="h-8 px-2 text-[13px]"
           value={reagent.formula}
           placeholder="H2SO4"
+          disabled={readOnly}
           aria-label={`Формула реагента ${index + 1}`}
           aria-invalid={Boolean(formulaError)}
           onChange={(event) => onFormulaChange(reagent, event.target.value)}
@@ -450,6 +475,7 @@ function SortableReagentRow({
             className="h-8 w-full px-2 text-[13px] tabular-nums"
             value={reagent.cas}
             placeholder="50-78-2"
+            disabled={readOnly}
             aria-label={`CAS реагента ${index + 1}`}
             onChange={(event) => onChange(reagent.id, { cas: event.target.value })}
             onKeyDown={(event) => {
@@ -465,7 +491,7 @@ function SortableReagentRow({
             size="icon-sm"
             title="Найти в PubChem"
             aria-label={`Найти реагент ${index + 1} в PubChem`}
-            disabled={lookup?.status === 'loading'}
+            disabled={readOnly || lookup?.status === 'loading'}
             onClick={() => onLookup(reagent)}
           >
             <Search />
@@ -494,6 +520,7 @@ function SortableReagentRow({
             min="0"
             step="any"
             inputMode="decimal"
+            disabled={readOnly}
             aria-label={`Масса реагента ${index + 1}`}
             aria-invalid={Boolean(massError)}
             onChange={(event) => onChange(reagent.id, { mass: toNumberOrNull(event.target.value) })}
@@ -501,6 +528,7 @@ function SortableReagentRow({
           <Select
             value={unitValue}
             onValueChange={(value) => onChange(reagent.id, { massUnit: value as MassUnit })}
+            disabled={readOnly}
           >
             <SelectTrigger
               className="h-8 w-[58px] px-1.5 text-[13px]"
@@ -528,6 +556,7 @@ function SortableReagentRow({
           min="0"
           step="any"
           inputMode="decimal"
+          disabled={readOnly}
           aria-label={`Молярная масса реагента ${index + 1}`}
           aria-invalid={Boolean(molarMassError)}
           onChange={(event) => onMolarMassChange(reagent, toNumberOrNull(event.target.value))}
@@ -551,6 +580,7 @@ function SortableReagentRow({
           step="0.01"
           inputMode="decimal"
           placeholder="1.00"
+          disabled={readOnly}
           aria-label={`Эквиваленты реагента ${index + 1}`}
           aria-invalid={Boolean(equivalentsError)}
           onChange={(event) =>
@@ -563,6 +593,7 @@ function SortableReagentRow({
       <TableCell className="text-center">
         <Checkbox
           checked={reagent.isCatalyst}
+          disabled={readOnly}
           aria-label={`Катализатор ${index + 1}`}
           onCheckedChange={(checked) => onChange(reagent.id, { isCatalyst: checked === true })}
         />
@@ -578,8 +609,9 @@ function SortableReagentRow({
           type="button"
           variant="danger"
           size="icon-sm"
-          title="Удалить реагент"
+          title={readOnly ? 'Режим просмотра: удалять реагенты нельзя' : 'Удалить реагент'}
           aria-label={`Удалить реагент ${index + 1}`}
+          disabled={readOnly}
           onClick={() => onRemove(reagent.id)}
         >
           <Trash2 />

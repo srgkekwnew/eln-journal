@@ -5,6 +5,7 @@ import { Label } from '@/components/ui/label';
 import { formatDate, truncate } from '@/format';
 import { cn } from '@/lib/utils';
 import type { Experiment, StatusFilter } from '@/types';
+import SharedBadge from './SharedBadge';
 import StatusBadge from './StatusBadge';
 
 interface Props {
@@ -121,7 +122,10 @@ export default function ExperimentList({
                   <span className="text-sm font-semibold break-words">
                     {experiment.title.trim() || 'Без названия'}
                   </span>
-                  <StatusBadge status={experiment.status} />
+                  <span className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                    {experiment.isShared && <SharedBadge experiment={experiment} />}
+                    <StatusBadge status={experiment.status} />
+                  </span>
                 </span>
                 <span className="text-xs tabular-nums text-muted-foreground">
                   {formatDate(experiment.date)} · реагентов: {experiment.reagents.length}

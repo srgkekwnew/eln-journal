@@ -23,6 +23,36 @@ describe('Dashboard', () => {
     expect(html).toContain('+ Новый опыт');
   });
 
+  it('показывает роль Shared: View у совместной записи viewer', () => {
+    const experiment = makeExperiment(1, 'Опыт коллеги', '2026-11-01T10:00:00.000Z');
+    experiment.ownerId = 'другой-владелец';
+    experiment.isShared = true;
+    experiment.sharedRole = 'viewer';
+
+    const html = renderToStaticMarkup(<Dashboard experiments={[experiment]} onOpen={noop} />);
+
+    expect(html).toContain('Shared: View');
+  });
+
+  it('показывает роль Shared: Edit у совместной записи editor', () => {
+    const experiment = makeExperiment(1, 'Опыт коллеги', '2026-11-01T10:00:00.000Z');
+    experiment.ownerId = 'другой-владелец';
+    experiment.isShared = true;
+    experiment.sharedRole = 'editor';
+
+    const html = renderToStaticMarkup(<Dashboard experiments={[experiment]} onOpen={noop} />);
+
+    expect(html).toContain('Shared: Edit');
+  });
+
+  it('не показывает бейдж у собственной записи', () => {
+    const experiment = makeExperiment(1, 'Свой опыт', '2026-11-01T10:00:00.000Z');
+
+    const html = renderToStaticMarkup(<Dashboard experiments={[experiment]} onOpen={noop} />);
+
+    expect(html).not.toContain('Shared:');
+  });
+
   it('делит записи на страницы по 6 и сортирует свежие сверху', () => {
     const experiments = Array.from({ length: 7 }, (_, index) =>
       makeExperiment(

@@ -2,7 +2,7 @@
 
 > **Для кого этот файл.** Для того, кто раньше не работал с Supabase и хочет пройти путь «пустой аккаунт → рабочая база с защитой строк» без магии. Все шаги — руками, через сайт Supabase, с проверкой после каждого этапа.
 
-> **Что делает этот шаг.** Готовит **базу данных**: четыре таблицы, внешние ключи, Row Level Security, приватный бакет Storage и двух тестовых пользователей. Там же — настройка **регистрации с подтверждением почты и входа через Google** (§11). Приложение уже подключено к этому проекту: записи и файлы хранятся в Supabase, вход идёт через Supabase Auth. Инструкция остаётся актуальной для нового проекта или для повторной проверки.
+> **Что делает этот шаг.** Готовит **базу данных**: пять таблиц, внешние ключи, Row Level Security, приватный бакет Storage и двух тестовых пользователей. Там же — настройка **регистрации с подтверждением почты и входа через Google** (§11). Приложение уже подключено к этому проекту: записи и файлы хранятся в Supabase, вход идёт через Supabase Auth. Инструкция остаётся актуальной для нового проекта или для повторной проверки.
 
 ---
 
@@ -11,8 +11,12 @@
 | Файл | Что это |
 |---|---|
 | [`supabase/01_schema.sql`](./supabase/01_schema.sql) | Таблицы `experiments`, `reagents`, `products`, `attachments`, внешние ключи, ограничения, индексы, триггер `updated_at` |
-| [`supabase/02_rls.sql`](./supabase/02_rls.sql) | Права (`GRANT`) и Row Level Security: политики `SELECT` / `INSERT` / `UPDATE` / `DELETE` «только свои строки» |
+| [`supabase/02_rls.sql`](./supabase/02_rls.sql) | Права (`GRANT`) и базовый Row Level Security: политики `SELECT` / `INSERT` / `UPDATE` / `DELETE` «только свои строки»; `04_collaboration.sql` расширяет их до «владелец или соавтор», `05_roles.sql` добавляет роли `viewer`/`editor` |
 | [`supabase/03_storage.sql`](./supabase/03_storage.sql) | **Обязательный:** приватный бакет `attachments` для файлов и политики Storage. Без него загрузка вложений вернёт ошибку |
+| [`supabase/04_collaboration.sql`](./supabase/04_collaboration.sql) | **Для совместной работы:** таблица `experiment_collaborators`, RLS «владелец или соавтор», RPC приглашения по email и доступ к файлам соавторов |
+| [`supabase/05_roles.sql`](./supabase/05_roles.sql) | **Роли доступа:** колонка `experiment_collaborators.role` (`viewer`/`editor`), RLS «чтение всем соавторам, запись — editor», RPC `share_experiment` с `p_role` |
+| [`supabase/06_fix_roles.sql`](./supabase/06_fix_roles.sql) | **Исправление 403 после 05:** полный сброс функций, GRANT'ов и политик доступа; применять только если после `05_roles.sql` владелец получает 403 |
+| [`supabase/07_final_fix.sql`](./supabase/07_final_fix.sql) | **Финальное исправление 403:** удаляет все политики и создаёт простые политики без функций, только с прямыми подзапросами и `auth.uid()` |
 | [`.env.example`](./.env.example) | Шаблон переменных окружения (хранится в git) |
 | [`.env.local`](./.env.local) | Ваши реальные значения (в git не попадает) |
 | `SUPABASE_SETUP.md` | Этот файл |
@@ -49,11 +53,13 @@
 
 ## 3. Как устроена база (короткое объяснение перед применением)
 
-### 3.1. Четыре таблицы и связи
+### 3.1. Пять таблиц и связи
 
 ```mermaid
 erDiagram
     AUTH_USERS ||--o{ EXPERIMENTS : "user_id"
+    AUTH_USERS ||--o{ EXPERIMENT_COLLABORATORS : "user_id"
+    EXPERIMENTS ||--o{ EXPERIMENT_COLLABORATORS : "experiment_id"
     EXPERIMENTS ||--o{ REAGENTS : "1 : N, position"
     EXPERIMENTS ||--o| PRODUCTS : "1 : 1"
     EXPERIMENTS ||--o{ ATTACHMENTS : "scope = experiment"
@@ -105,7 +111,16 @@ erDiagram
         bigint size_bytes
         text storage_path
     }
+
+    EXPERIMENT_COLLABORATORS {
+        uuid id PK
+        uuid experiment_id FK
+        uuid user_id FK "приглашённый"
+        timestamptz created_at
+    }
 ```
+
+Пятая таблица `experiment_collaborators` хранит приглашения: `experiment_id` → `experiments(id)`, `user_id` → `auth.users(id)`, уникальная пара. Владельцем записи остаётся `experiments.user_id`.
 
 Как модель приложения соотносится с таблицами:
 
@@ -119,7 +134,7 @@ erDiagram
 
 ### 3.2. Пять решений, которые стоит понимать
 
-1. **`user_id` есть в каждой таблице.** Не только у `experiments`. Это требование задания, и оно же упрощает политики: проверка везде одна — `user_id = auth.uid()`. Ссылка `user_id → auth.users(id)` с `on delete cascade`: удалили пользователя в Authentication → вместе с ним ушли его записи.
+1. **`user_id` есть в каждой базовой таблице.** Не только у `experiments`. У `reagents`, `products`, `attachments` это всегда владелец эксперимента; доступ к ним проверяется через `experiment_id` и `can_access_experiment`. В `experiment_collaborators` `user_id` — приглашённый. Ссылка `user_id → auth.users(id)` с `on delete cascade`: удалили пользователя в Authentication → вместе с ним ушли его записи и приглашения.
 
 2. **Составные внешние ключи защищают от «своего реагента в чужом опыте».** У `reagents` не просто `experiment_id → experiments(id)`, а `(experiment_id, user_id) → experiments(id, user_id)`. База физически не даст создать строку, у которой владелец не совпадает с владельцем эксперимента, — даже если в коде потом будет ошибка. То же у `products` и `attachments`; у вложения ещё и `(product_id, experiment_id) → products(id, experiment_id)`, чтобы спектр нельзя было привязать к продукту другого опыта.
 
@@ -142,7 +157,8 @@ erDiagram
 | Формула ≤ 100 символов | `reagents_formula_length_check` |
 | Файл ≤ 25 МБ | `attachments_size_check` (26 214 400 байт) |
 | Владелец строки = владелец эксперимента | составные внешние ключи |
-| Строки видны и меняются только свои | политики RLS |
+| Чтение — владелец и соавторы, запись — владелец и editor | политики RLS |
+| Владельца эксперимента нельзя изменить | триггер `experiments_owner_immutable` |
 
 Лимит «не больше 10 реагентов» оставлен приложению: в базе это проверяется неудобно (нужен триггер), а сообщение «Не больше 10 реагентов в одной записи» пользователь должен видеть в интерфейсе, а не в виде ошибки Postgres.
 
@@ -203,15 +219,21 @@ VITE_SUPABASE_ANON_KEY=sb_publishable_xxxxxxxxxxxxxxxxxxxx
 
 **Шаг 4.** Новый запрос (**New query**) → вставьте целиком [`supabase/02_rls.sql`](./supabase/02_rls.sql) → **Run** → снова **Success. No rows returned**.
 
-**Шаг 5. Проверка сразу в трёх местах:**
+**Шаг 5.** Новый запрос → [`supabase/03_storage.sql`](./supabase/03_storage.sql) → **Run** → **Success. No rows returned**.
 
-- **Table Editor** (слева): в схеме `public` появились четыре таблицы — `experiments`, `reagents`, `products`, `attachments`;
+**Шаг 6.** Новый запрос → [`supabase/04_collaboration.sql`](./supabase/04_collaboration.sql) → **Run** → **Success. No rows returned**.
+
+**Шаг 6б.** Новый запрос → [`supabase/05_roles.sql`](./supabase/05_roles.sql) → **Run** → **Success. No rows returned**.
+
+**Шаг 7. Проверка сразу в трёх местах:**
+
+- **Table Editor** (слева): в схеме `public` появились пять таблиц — `experiments`, `reagents`, `products`, `attachments`, `experiment_collaborators`;
 - у каждой таблицы стоит пометка **RLS enabled** (замочек / надпись `RLS`);
-- **Database → Policies** (или **Authentication → Policies** в некоторых версиях): **16 политик** — по 4 на таблицу.
+- **Database → Policies** (или **Authentication → Policies** в некоторых версиях): **19 политик в `public`** (4 + 4 + 4 + 4 + 3) и **4 политики Storage** для бакета `attachments`.
 
-Порядок важен: `02_rls.sql` включает защиту. Между двумя файлами таблицы существуют без RLS и без прав — не оставляйте проект в этом состоянии надолго.
+Порядок важен: `02_rls.sql` включает защиту, `03_storage.sql` создаёт бакет, `04_collaboration.sql` включает соавторов, `05_roles.sql` добавляет роли. Если повторно применить `04_collaboration.sql`, он вернёт старые политики — после него снова примените `05_roles.sql`. Не оставляйте проект в промежуточном состоянии.
 
-> **Скрипты можно запускать повторно.** Оба написаны идемпотентно: `create table if not exists`, `drop policy if exists`, `create index if not exists`. Данные при повторном запуске не удаляются и не перезаписываются.
+> **Скрипты можно запускать повторно.** Все четыре написаны идемпотентно: `create table if not exists`, `drop policy if exists`, `create index if not exists`. Данные при повторном запуске не удаляются и не перезаписываются.
 
 > **Альтернатива для продвинутых.** То же самое делается через Supabase CLI (`supabase link`, `supabase db push`), если положить файлы в `supabase/migrations/`. Для задания достаточно SQL Editor — не усложняйте.
 
@@ -335,6 +357,73 @@ rollback;
 
 Аноним не должен видеть вообще ничего: у роли `anon` нет ни прав на таблицы, ни политик.
 
+**Проверка 4 — совместный доступ.** Сначала от имени Анны пригласите Бориса (подставьте UUID эксперимента Анны и email Бориса):
+
+```sql
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"UUID-АННЫ","role":"authenticated"}';
+
+select public.share_experiment('UUID-ЭКСПЕРИМЕНТА-АННЫ', 'boris@example.test', 'viewer');
+-- ожидается: ok (или updated, если приглашение уже было)
+
+commit;
+```
+
+Затем от имени Бориса проверьте, что он видит запись Анны (у Бориса есть и своя запись из подготовки выше):
+
+```sql
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"UUID-БОРИСА","role":"authenticated"}';
+
+select count(*) as "вижу запись Анны"
+from public.experiments
+where title = 'Синтез аспирина (Анна)';
+-- ожидается: 1 (запись Анны, которой с ним поделились)
+
+select count(*) as "всего вижу"
+from public.experiments;
+-- ожидается: 2 (своя запись + запись Анны)
+
+rollback;
+
+-- Проверка 5 — viewer не может изменить запись.
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"UUID-БОРИСА","role":"authenticated"}';
+
+update public.experiments
+set title = title
+where id = 'UUID-ЭКСПЕРИМЕНТА-АННЫ';
+-- ожидается: UPDATE 0 (RLS не даёт viewer писать)
+
+rollback;
+
+-- Проверка 6 — повторное приглашение меняет роль на editor.
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"UUID-АННЫ","role":"authenticated"}';
+
+select public.share_experiment('UUID-ЭКСПЕРИМЕНТА-АННЫ', 'boris@example.test', 'editor');
+-- ожидается: updated
+
+commit;
+
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"UUID-БОРИСА","role":"authenticated"}';
+
+update public.experiments
+set title = title
+where id = 'UUID-ЭКСПЕРИМЕНТА-АННЫ';
+-- ожидается: UPDATE 1 (editor может писать)
+
+rollback;
+```
+
+Если `share_experiment` вернула `user_not_found` — проверьте email в `Authentication → Users`. Если Борис видит `0` — не выполнен `04_collaboration.sql` или `05_roles.sql` либо приглашение не создалось. После проверки удалите тестовую запись — приглашение уйдёт каскадом.
+
 **Уборка.** Тестовые записи можно оставить для ручной проверки в приложении или удалить:
 
 ```sql
@@ -352,6 +441,11 @@ where title in ('Синтез аспирина (Анна)', 'Опыт Борис
 | `new row violates row-level security policy` | `user_id` в запросе ≠ `auth.uid()` | проверить, что вошли под нужным пользователем, и не передавать чужой `user_id` |
 | `select` вернул `[]`, хотя строки есть | политика `SELECT` отфильтровала всё: строки чужие либо `auth.uid()` пуст (не вошли) | войти заново, проверить `auth.uid()` |
 | `relation "public.experiments" does not exist` | не выполнен `01_schema.sql` или скрипт применён в другом проекте | сверить URL проекта в `.env.local` и в дашборде |
+| `function public.share_experiment does not exist` | не выполнен `04_collaboration.sql` | применить `04_collaboration.sql`, затем `05_roles.sql` |
+| `column experiment_collaborators.role does not exist` | не выполнен `05_roles.sql` | применить `05_roles.sql` целиком |
+| 403 Forbidden после `05_roles.sql` | политики и GRANT'ы рассинхронизированы | применить `06_fix_roles.sql` целиком |
+| 403 Forbidden остаётся после `06_fix_roles.sql` | рекурсия/сложные функции в политиках или остались старые политики | применить `07_final_fix.sql` целиком |
+| Соавтор не видит запись | нет строки в `experiment_collaborators` или не выполнены `04`/`05` | проверить приглашение, политики `04` и `05` |
 
 ---
 
@@ -362,14 +456,14 @@ where title in ('Синтез аспирина (Анна)', 'Опыт Борис
 Что он делает:
 
 - создаёт **приватный** бакет `attachments` (`public = false`, лимит 25 МБ на файл);
-- разрешает вошедшему пользователю читать, загружать, перезаписывать и удалять **только объекты в своей «папке»**: путь строится как `<user_id>/<experiment_id>/<attachment_id>`, и политика сравнивает первый сегмент пути с `auth.uid()`.
+- путь строится как `<owner_id>/<experiment_id>/<attachment_id>`; владелец читает, загружает и удаляет все файлы; соавтор с ролью `editor` — читает, загружает (в папку владельца) и удаляет; `viewer` — только читает. Политики обновляются в `04_collaboration.sql` и `05_roles.sql`.
 
-**Как применить.** SQL Editor → новый запрос → [`supabase/03_storage.sql`](./supabase/03_storage.sql) → **Run**.
+**Как применить.** SQL Editor → новый запрос → [`supabase/03_storage.sql`](./supabase/03_storage.sql) → **Run**. Затем обязательно примените [`supabase/04_collaboration.sql`](./supabase/04_collaboration.sql) (чтение и запись соавторов) и [`supabase/05_roles.sql`](./supabase/05_roles.sql) (запись и удаление только для `editor`).
 
 Если SQL вернул ошибку **«must be owner of table objects»**, значит, у роли SQL Editor нет прав на таблицы схемы `storage`. Тогда то же самое делается мышкой:
 
 1. **Storage** → **New bucket** → имя `attachments`, **Public bucket — выключено** → **Create bucket**;
-2. **Storage → Policies → New policy** → четыре политики (Select / Insert / Update / Delete) с условием `(storage.foldername(name))[1] = auth.uid()::text` для бакета `attachments`.
+2. **Storage → Policies → New policy** → четыре политики (Select / Insert / Update / Delete) по условиям из [`supabase/04_collaboration.sql`](./supabase/04_collaboration.sql) и [`supabase/05_roles.sql`](./supabase/05_roles.sql): владелец и соавтор читают, владелец и `editor` пишут и удаляют, `viewer` — только читает.
 
 Оба пути эквивалентны — выберите тот, который у вас работает.
 
@@ -413,9 +507,9 @@ where title in ('Синтез аспирина (Анна)', 'Опыт Борис
 
 1. **Клиент** — [`src/supabase.ts`](./src/supabase.ts) читает `VITE_SUPABASE_URL` и `VITE_SUPABASE_ANON_KEY` из `.env.local`; после правки env перезапустите `.\run.cmd dev`.
 2. **Вход** — [`src/auth.ts`](./src/auth.ts): `signInWithPassword`, `signUp`, `signInWithGoogle`, `getSession`, `onAuthStateChange`, `signOut`, `initialize`. Сессия восстанавливается после F5 и после возврата с почты/Google (`detectSessionInUrl`).
-3. **Данные** — [`src/storage.ts`](./src/storage.ts): вложенный `select` экспериментов с реагентами, продуктом и вложениями; создание/обновление/удаление с учётом внешних ключей.
+3. **Данные** — [`src/storage.ts`](./src/storage.ts): вложенный `select` экспериментов с реагентами, продуктом и вложениями; создание/обновление/удаление с учётом внешних ключей. Приглашение соавтора — `shareExperiment(experimentId, email, role)` → RPC `share_experiment(..., p_role)`; `loadExperiments` возвращает и свои, и совместные записи, а `sharedRole` берётся из `experiment_collaborators.role` через RLS.
 4. **Файлы** — [`src/files.ts`](./src/files.ts): `storage.from('attachments').upload(...)`, `download`, `remove`; метаданные — в таблице `attachments`.
-5. **Изоляция** — проверьте вторым пользователем: он не должен видеть записи первого (RLS).
+5. **Изоляция и совместная работа** — второй пользователь не видит записи первого, пока владелец не пригласит его через «Поделиться». После приглашения он видит бейдж `Shared: Edit` или `Shared: View`: `editor` редактирует, `viewer` только читает и дублирует.
 6. **Документы** — [`PRD.md`](./PRD.md), [`ARCHITECTURE.md`](./ARCHITECTURE.md), [`README.md`](./README.md), [`AGENTS.md`](./AGENTS.md).
 
 Если приложение пишет «Не настроено подключение к Supabase», проверьте `.env.local` и перезапуск dev-сервера. Если файл не загружается — проверьте, что применён `03_storage.sql` и бакет `attachments` существует.
@@ -537,7 +631,9 @@ where title in ('Синтез аспирина (Анна)', 'Опыт Борис
 | Поле в `src/types.ts` | Колонка в базе | Примечание |
 |---|---|---|
 | `id` | `id` | UUID; приложение уже генерирует UUID через `crypto.randomUUID()` |
-| — | `user_id` | владелец; `default auth.uid()` |
+| `ownerId` | `user_id` | владелец; `default auth.uid()`, соавтор передаёт владельца явно |
+| `isShared` | — | не хранится: вычисляется в приложении как «владелец не я» |
+| `sharedRole` | `experiment_collaborators.role` | `viewer` / `editor`; `null` у своей записи |
 | `title` | `title` | ≤ 200 символов |
 | `date` | `experiment_date` | `date`; в JSON — строка `YYYY-MM-DD` |
 | `status` | `status` | `draft` / `in_progress` / `done` |

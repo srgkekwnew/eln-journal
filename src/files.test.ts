@@ -37,8 +37,13 @@ describe('ограничение вложений', () => {
 });
 
 describe('путь в Supabase Storage', () => {
-  it('строится как user_id/experiment_id/attachment_id', () => {
-    expect(attachmentPath('user-1', 'exp-1', 'file-1')).toBe('user-1/exp-1/file-1');
+  it('строится как owner_id/experiment_id/attachment_id', () => {
+    expect(attachmentPath('owner-1', 'exp-1', 'file-1')).toBe('owner-1/exp-1/file-1');
+  });
+
+  it('всегда ставит владельца первым сегментом пути', () => {
+    const path = attachmentPath('owner-1', 'exp-1', 'file-1');
+    expect(path.split('/')[0]).toBe('owner-1');
   });
 });
 
