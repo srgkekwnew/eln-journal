@@ -4,9 +4,11 @@
 Все настройки делаются в браузере на github.com, код приложения править не нужно.
 
 Файл workflow уже лежит в репозитории: [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml).
-Он запускается сам при каждом пуше в `main` и делает пять вещей: скачивает код,
-ставит pnpm и зависимости, прогоняет тесты, собирает `dist/` с секретами Supabase
-и публикует папку на GitHub Pages.
+Он запускается сам при каждом пуше в `main` и делает следующее: скачивает код,
+ставит pnpm и зависимости, прогоняет unit-тесты, ставит Chromium для Playwright,
+собирает `dist/` с секретами Supabase, прогоняет E2E-тесты по собранной версии
+и публикует папку на GitHub Pages. Если падают unit- или E2E-тесты, публикация
+не запускается.
 
 ---
 
@@ -87,6 +89,11 @@ https://<ваш-логин>.github.io/eln-journal/
 Эти же значения лежат в локальном `.env.local` (он в `.gitignore` и на GitHub не
 попадёт) — для разработки на компьютере. В CI вместо файла используются секреты.
 
+> **Для E2E-теста.** В проекте Supabase должен быть пользователь
+> `anna@example.test` с паролем `Test1234!` (как в
+> [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md), §6). Под ним Playwright входит
+> в приложение, создаёт и удаляет тестовую запись.
+
 ---
 
 ## Шаг 3. Запушьте код в `main`
@@ -94,7 +101,7 @@ https://<ваш-логин>.github.io/eln-journal/
 Workflow срабатывает на пуш в `main`, поэтому достаточно обычного коммита:
 
 ```powershell
-git add .github/workflows/deploy.yml vite.config.ts DEPLOY.md README.md
+git add .github/workflows/deploy.yml playwright.config.ts e2e package.json pnpm-lock.yaml .gitignore README.md DEPLOY.md
 git commit -m "ci: deploy to GitHub Pages"
 git push origin main
 ```
@@ -113,14 +120,15 @@ pull request — но публикация запустится только п�
    Нажмите на него.
 4. Слева два блока: **Тесты и сборка** и **Публикация**. Нажмите на первый,
    чтобы раскрыть шаги (Checkout, Установка pnpm, Установка зависимостей,
-   Тесты, Проверка секретов, Сборка, Настройка GitHub Pages, Загрузка dist).
-   Лог открывается кликом по шагу.
+   Тесты, Установка браузера Playwright, Проверка секретов, Сборка,
+   E2E-тесты, Настройка GitHub Pages, Загрузка dist). Лог открывается кликом
+   по шагу.
 5. Зелёная галочка — шаг прошёл, красный крестик — ошибка (в логе будет причина).
 6. Когда блок «Тесты и сборка» позеленел, автоматически стартует «Публикация».
    У неё в логе будет строка `Deploying to https://...` — это адрес сайта.
 
-Первый запуск может занять 2–4 минуты: ставится pnpm, скачиваются зависимости,
-прогоняются 146 тестов.
+Первый запуск может занять 3–5 минут: ставится pnpm, скачиваются зависимости,
+браузер Chromium (около 200 МБ), прогоняются 146 unit-тестов и E2E smoke-тест.
 
 Если workflow не появился во вкладке Actions вообще: проверьте, что файл лежит
 именно по пути `.github/workflows/deploy.yml` (папка `.github` в корне
@@ -166,7 +174,10 @@ pull request — но публикация запустится только п�
 |---|---|---|
 | Шаг «Проверка секретов» красный, в логе «Не заданы секреты…» | Секреты не добавлены или названы иначе | Шаг 2; имена — `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` |
 | Шаг «Установка зависимостей» красный, `ERR_PNPM_OUTDATED_LOCKFILE` | `package.json` и `pnpm-lock.yaml` разошлись | Локально выполните `.\run.cmd install`, закоммитьте обновлённый `pnpm-lock.yaml` |
-| Шаг «Тесты» красный | Тест действительно упал | Откройте лог, воспроизведите локально `.\run.cmd test` |
+| Шаг «Тесты» красный | Unit-тест действительно упал | Откройте лог, воспроизведите локально `.\run.cmd test` |
+| Шаг «E2E-тесты (Playwright)» красный, `Invalid login credentials` | В Supabase нет пользователя `anna@example.test` / `Test1234!` или другой пароль | Создайте пользователя по [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md), §6 |
+| Шаг «E2E-тесты (Playwright)» красный, `Executable doesn't exist ... chromium` | Браузер Playwright не установился | Локально `pnpm exec playwright install chromium`; в CI проверьте шаг «Установка браузера Playwright» |
+| Шаг «E2E-тесты (Playwright)» красный, `Timed out waiting ... webServer` | Не собрался `dist/` или порт 4173 занят | Проверьте шаг «Сборка»; локально повторите `.\run.cmd build`, затем `.\run.cmd e2e` |
 | Деплой красный, «Pages site not found» / «Get Pages site failed» | Pages не переключён на GitHub Actions | Шаг 1 |
 | Сайт открылся, но белый экран, в консоли 404 на `/eln-journal/assets/...` | `base` не совпадает с именем репозитория | Шаг 0, поправьте `base` и запушьте |
 | Сайт открылся, но пишет «Не настроено подключение к Supabase» | В сборку попали пустые значения | Проверьте секреты и перезапустите: Actions → Deploy to GitHub Pages → **Run workflow** |
@@ -220,10 +231,14 @@ GET https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/2244/JSON?headi
 ## Проверка локально перед пушем
 
 ```powershell
-.\run.cmd test     # 146 тестов
+.\run.cmd test     # 146 unit-тестов
 .\run.cmd build    # dist/ с путями /eln-journal/assets/...
+.\run.cmd e2e      # Playwright smoke по собранной версии (нужен dist)
 .\run.cmd preview  # собранная версия: http://localhost:4173/eln-journal/
 ```
+
+Перед первым `e2e` один раз скачайте Chromium: `pnpm exec playwright install chromium`
+(или `pnpm exec playwright install --with-deps chromium` в CI/Linux).
 
 `preview` запускает production-сборку, поэтому PubChem-запросы в нём идут
 напрямую — это удобный способ проверить поведение сайта, не дожидаясь деплоя.

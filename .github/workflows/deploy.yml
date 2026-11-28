@@ -1,8 +1,11 @@
 # Сборка и публикация «Электронного лабораторного журнала» на GitHub Pages.
 #
 # Как это работает:
-#   push в main  ->  установка зависимостей  ->  тесты  ->  сборка dist  ->  публикация.
+#   push в main  ->  установка зависимостей  ->  unit-тесты  ->  сборка dist
+#   ->  E2E-тесты Playwright по собранной версии  ->  публикация.
 # Приложение статическое: бэкенд — Supabase, собственный сервер не нужен.
+# Если падают unit- или E2E-тесты, job «Тесты и сборка» останавливается,
+# а job «Публикация» (needs: build) не запускается.
 #
 # Перед первым запуском:
 #   1) Settings -> Secrets and variables -> Actions: добавить VITE_SUPABASE_URL и
@@ -60,6 +63,11 @@ jobs:
       - name: Тесты
         run: pnpm test
 
+      # Chromium для Playwright ставим до сборки: шаг E2E запускается сразу
+      # после неё. --with-deps доустанавливает системные библиотеки Ubuntu.
+      - name: Установка браузера Playwright
+        run: pnpm exec playwright install --with-deps chromium
+
       # Без секретов сборка формально пройдёт, но сайт откроется с ошибкой
       # «Не настроено подключение к Supabase». Лучше упасть сразу и понятно.
       - name: Проверка секретов Supabase
@@ -80,6 +88,16 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: pnpm build
+
+      # Playwright сам поднимает `vite preview` на 4173 и проверяет собранный
+      # dist. Секреты Supabase нужны тесту, чтобы войти тестовым пользователем;
+      # они же уже встроены в бандл на шаге сборки, но передаём их и сюда.
+      # Падение E2E останавливает job, поэтому деплой ниже не выполнится.
+      - name: E2E-тесты (Playwright)
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: pnpm exec playwright test
 
       - name: Настройка GitHub Pages
         uses: actions/configure-pages@v6

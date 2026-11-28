@@ -68,6 +68,36 @@ pnpm build
 pnpm test
 ```
 
+## E2E-тесты (Playwright)
+
+Основной сценарий — вход → создание опыта с реагентом → появление записи в списке слева → удаление — проверяет браузерный smoke-тест [`e2e/smoke.spec.ts`](./e2e/smoke.spec.ts). Настройка лежит в [`playwright.config.ts`](./playwright.config.ts): тесты идут в Chromium, `baseURL` — `http://localhost:4173`, а `webServer` сам поднимает собранную версию через `vite preview` на порту 4173 (то же, что `pnpm preview`).
+
+Нужны заполненный `.env.local` (адрес и ключ Supabase встраиваются в сборку) и тестовый пользователь `anna@example.test` / `Test1234!` в Supabase — см. [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md), §6. Другие учётные данные можно передать через переменные `E2E_EMAIL` и `E2E_PASSWORD`.
+
+Первый запуск — скачать Chromium (около 200 МБ):
+
+```powershell
+pnpm exec playwright install chromium
+```
+
+Дальше — собрать `dist/` и запустить тест:
+
+```powershell
+pnpm build
+pnpm e2e
+```
+
+`pnpm e2e` — это `playwright test`. Playwright сам запускает preview на `http://localhost:4173/eln-journal/`; если сервер уже поднят, он переиспользуется. Для отладки: `pnpm e2e:ui` (интерактивный режим), `pnpm e2e --headed` (с окном браузера), `pnpm e2e e2e/smoke.spec.ts` (один файл).
+
+На машине без глобального Node.js те же действия:
+
+```powershell
+.\run.cmd build
+.\run.cmd e2e
+```
+
+Тест работает с настоящей базой Supabase и удаляет созданную запись в конце. Если прогон упал до удаления, запись «Smoke Test Experiment» останется — следующий запуск удалит её автоматически перед созданием новой.
+
 ## Настройка Supabase
 
 1. Создайте проект Supabase и примените SQL-скрипты по порядку: [`supabase/01_schema.sql`](./supabase/01_schema.sql) → [`supabase/02_rls.sql`](./supabase/02_rls.sql) → [`supabase/03_storage.sql`](./supabase/03_storage.sql). Подробная инструкция — в [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md).
@@ -85,7 +115,9 @@ VITE_SUPABASE_ANON_KEY=<publishable key>
 
 ## Публикация на GitHub Pages
 
-Каждый пуш в `main` запускает [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml): установка pnpm и зависимостей → `pnpm test` → `pnpm build` (переменные Supabase передаются из секретов репозитория) → публикация `dist/` через `actions/upload-pages-artifact` и `actions/deploy-pages`.
+Каждый пуш в `main` запускает [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml): установка pnpm и зависимостей → `pnpm test` → установка Chromium для Playwright → `pnpm build` (переменные Supabase передаются из секретов репозитория) → `pnpm exec playwright test` по собранной версии → публикация `dist/` через `actions/upload-pages-artifact` и `actions/deploy-pages`. Если падают unit- или E2E-тесты, job «Тесты и сборка» останавливается и деплой не выполняется.
+
+Для E2E в Supabase должен существовать тестовый пользователь `anna@example.test` / `Test1234!` (см. [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md), §6). Секреты `VITE_SUPABASE_URL` и `VITE_SUPABASE_ANON_KEY` нужны и сборке, и шагу E2E.
 
 Что нужно сделать один раз в настройках репозитория:
 
@@ -114,7 +146,8 @@ VITE_SUPABASE_ANON_KEY=<publishable key>
 - Recharts 3 — графики на дашборде (вынесены в отдельный чанк `charts`).
 - `@supabase/supabase-js` — Auth, PostgREST, Storage.
 - PubChem PUG REST: dev-сервер — через прокси Vite, production — напрямую (CORS), без API-ключа.
-- Vitest 5 — 146 тестов.
+- Vitest 5 — 146 unit-тестов.
+- Playwright 1.65 — E2E smoke-тест в Chromium.
 
 ## Структура
 
@@ -124,7 +157,9 @@ PRD.md                    — требования к продукту
 ARCHITECTURE.md           — устройство, сущности, Supabase и хранение
 SUPABASE_SETUP.md         — пошаговое подключение базы и Storage
 DEPLOY.md                 — публикация на GitHub Pages: секреты, Pages, Actions
-.github/workflows/        — CI/CD: тесты, сборка и деплой в main
+playwright.config.ts      — Playwright: e2e/, Chromium, preview на 4173
+.github/workflows/        — CI/CD: unit- и E2E-тесты, сборка и деплой в main
+e2e/                      — браузерные smoke-тесты основного сценария
 supabase/                 — SQL: схема, RLS, бакет
 src/
   supabase.ts             — клиент Supabase и проверка env
@@ -166,9 +201,12 @@ src/
 
 ## Тесты
 
-146 тестов: расчёты (лимитирующий реагент, выход, ограничение 100 %), PubChem и ссылка на соединение, транспорт PubChem (прокси/напрямую), GHS, молярная масса по формуле, дублирование, маппинг строк Supabase, ошибки Supabase и Storage, авторизация, вложения, тема, статистика, формулы, валидация, поиск и рендер.
+146 unit-тестов Vitest: расчёты (лимитирующий реагент, выход, ограничение 100 %), PubChem и ссылка на соединение, транспорт PubChem (прокси/напрямую), GHS, молярная масса по формуле, дублирование, маппинг строк Supabase, ошибки Supabase и Storage, авторизация, вложения, тема, статистика, формулы, валидация, поиск и рендер.
+
+Плюс браузерный smoke-тест Playwright (`e2e/smoke.spec.ts`): вход тестовым пользователем, создание опыта с реагентами, проверка карточки в списке и удаление записи. Как запускать — в разделе [«E2E-тесты (Playwright)»](#e2e-тесты-playwright).
 
 ```
+e2e/smoke.spec.ts
 src/calculations.test.ts
 src/pubchem.test.ts
 src/ghs.test.ts
