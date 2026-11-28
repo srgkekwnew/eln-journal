@@ -5,12 +5,25 @@ import ExperimentEditor from './components/ExperimentEditor';
 import ExperimentList from './components/ExperimentList';
 import LoginScreen from './components/LoginScreen';
 import { Button } from './components/ui/button';
-import { clearSession, readSession, storeSession, type Session } from './auth';
+import {
+  clearLegacyAuthKeys,
+  getCurrentSession,
+  onAuthChange,
+  signOut,
+  type Session,
+} from './auth';
 import { createExperiment, createProduct, createReagent, MAX_REAGENTS } from './factory';
-import { deleteFile, deleteFiles, getFile, pruneFiles, putFile } from './files';
+import { copyAttachmentFile, deleteAttachment, uploadAttachment } from './files';
 import { duplicateExperiment } from './duplicate';
 import { filterExperiments } from './search';
-import { loadExperiments, saveExperiments } from './storage';
+import {
+  createExperiment as createExperimentRecord,
+  deleteExperiment as deleteExperimentRecord,
+  ensureProduct,
+  loadExperiments,
+  updateExperiment as updateExperimentRecord,
+} from './storage';
+import { isSupabaseConfigured, SUPABASE_CONFIG_ERROR } from './supabase';
 import { applyTheme, resolveInitialTheme, storeTheme, toggleTheme, type Theme } from './theme';
 import type { AttachmentMeta, Experiment, Product, Reagent, StatusFilter } from './types';
 import { hasErrors, validateExperiment, type ValidationErrors } from './validation';
@@ -31,10 +44,40 @@ function upsert(experiments: Experiment[], next: Experiment): Experiment[] {
   return copy;
 }
 
-export default function App() {
-  const [session, setSession] = useState<Session | null>(() =>
-    typeof window === 'undefined' ? null : readSession(window.localStorage),
+function LoadingScreen({ message }: { message: string }) {
+  return (
+    <div className="flex min-h-full items-center justify-center px-4 py-10">
+      <div className="w-full max-w-md rounded-lg border border-border bg-card p-8 text-center">
+        <p className="text-[15px] font-semibold">{message}</p>
+        <p className="mt-2 text-[13px] text-muted-foreground">Это займёт пару секунд.</p>
+      </div>
+    </div>
   );
+}
+
+function ConfigErrorScreen({ message }: { message: string }) {
+  return (
+    <div className="flex min-h-full items-center justify-center px-4 py-10">
+      <div className="w-full max-w-lg rounded-lg border border-border bg-card p-8">
+        <h1 className="text-[18px] font-semibold">Не удалось подключиться к Supabase</h1>
+        <p className="mt-2 text-[13px] text-muted-foreground">{message}</p>
+        <pre className="mt-4 overflow-auto rounded-md bg-muted p-3 text-xs text-muted-foreground">
+          {`VITE_SUPABASE_URL=https://<project>.supabase.co
+VITE_SUPABASE_ANON_KEY=<publishable key>`}
+        </pre>
+        <Button type="button" className="mt-5" onClick={() => window.location.reload()}>
+          Перезагрузить страницу
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [configError, setConfigError] = useState<string | null>(null);
+
   const [theme, setTheme] = useState<Theme>(() =>
     typeof window === 'undefined'
       ? 'light'
@@ -44,6 +87,9 @@ export default function App() {
         ),
   );
   const [experiments, setExperiments] = useState<Experiment[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+
   const [draft, setDraft] = useState<Experiment | null>(null);
   const [dirty, setDirty] = useState(false);
   const [errors, setErrors] = useState<ValidationErrors>({});
@@ -51,26 +97,87 @@ export default function App() {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 
+  // Проверяем конфигурацию, восстанавливаем сессию и подписываемся на вход/выход.
   useEffect(() => {
-    const result = loadExperiments(window.localStorage);
-    setExperiments(result.experiments);
-    setStorageError(result.error);
+    clearLegacyAuthKeys();
 
-    const usedIds = result.experiments.flatMap((experiment) => [
-      ...experiment.attachments.map((attachment) => attachment.id),
-      ...(experiment.product?.productAttachments ?? []).map((attachment) => attachment.id),
-    ]);
-    void pruneFiles(usedIds).catch(() => undefined);
+    if (!isSupabaseConfigured()) {
+      setConfigError(SUPABASE_CONFIG_ERROR);
+      setAuthReady(true);
+      return;
+    }
+
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+
+    try {
+      unsubscribe = onAuthChange((next) => {
+        if (active) setSession(next);
+      });
+    } catch (error) {
+      setConfigError(error instanceof Error ? error.message : SUPABASE_CONFIG_ERROR);
+      setAuthReady(true);
+      return;
+    }
+
+    void getCurrentSession()
+      .then((result) => {
+        if (!active) return;
+        if (result.session) setSession(result.session);
+        if (result.error) setStorageError(result.error);
+        setAuthReady(true);
+      })
+      .catch((error) => {
+        if (!active) return;
+        setConfigError(error instanceof Error ? error.message : SUPABASE_CONFIG_ERROR);
+        setAuthReady(true);
+      });
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
   }, []);
+
+  // Загружаем записи только текущего пользователя.
+  useEffect(() => {
+    if (!session) {
+      setExperiments([]);
+      setDraft(null);
+      setDirty(false);
+      setErrors({});
+      return;
+    }
+
+    let active = true;
+    setDraft(null);
+    setDirty(false);
+    setErrors({});
+    setLoading(true);
+    setStorageError(null);
+
+    void loadExperiments(session.userId).then((result) => {
+      if (!active) return;
+      setExperiments(result.experiments);
+      setStorageError(result.error);
+      setLoading(false);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [session?.userId]);
 
   const visibleExperiments = useMemo(
     () => filterExperiments(experiments, query, statusFilter),
     [experiments, query, statusFilter],
   );
 
+  const isPersisted = Boolean(draft && experiments.some((experiment) => experiment.id === draft.id));
+
   function handleLogin(next: Session) {
-    storeSession(window.localStorage, next);
     setSession(next);
+    setStorageError(null);
   }
 
   function handleToggleTheme() {
@@ -80,9 +187,13 @@ export default function App() {
     storeTheme(window.localStorage, next);
   }
 
-  function handleLogout() {
+  async function handleLogout() {
     if (dirty && !window.confirm('В записи есть несохранённые изменения. Выйти?')) return;
-    clearSession(window.localStorage);
+    const error = await signOut();
+    if (error) {
+      setStorageError(error);
+      return;
+    }
     setSession(null);
     setDraft(null);
     setDirty(false);
@@ -171,17 +282,37 @@ export default function App() {
   }
 
   async function addAttachment(meta: AttachmentMeta, blob: Blob) {
-    await putFile(meta.id, blob);
+    if (!draft) return;
+    if (!session) throw new Error('Нет активной сессии');
+    if (!isPersisted) throw new Error('Сначала сохраните запись, затем прикрепляйте файлы');
+
+    const draftId = draft.id;
+    const created = await uploadAttachment({
+      userId: session.userId,
+      experimentId: draftId,
+      productId: null,
+      scope: 'experiment',
+      meta,
+      file: blob,
+    });
+
     setDraft((current) =>
-      current ? { ...current, attachments: [...current.attachments, meta] } : current,
+      current && current.id === draftId
+        ? { ...current, attachments: [...current.attachments, created] }
+        : current,
     );
     setDirty(true);
   }
 
   async function removeAttachment(id: string) {
-    await deleteFile(id);
+    if (!draft) return;
+    const target = draft.attachments.find((attachment) => attachment.id === id);
+    if (!target) return;
+
+    const draftId = draft.id;
+    await deleteAttachment(target);
     setDraft((current) =>
-      current
+      current && current.id === draftId
         ? { ...current, attachments: current.attachments.filter((item) => item.id !== id) }
         : current,
     );
@@ -189,22 +320,49 @@ export default function App() {
   }
 
   async function addProductAttachment(meta: AttachmentMeta, blob: Blob) {
-    await putFile(meta.id, blob);
+    if (!draft) return;
+    if (!session) throw new Error('Нет активной сессии');
+    if (!isPersisted) throw new Error('Сначала сохраните запись, затем прикрепляйте файлы');
+
+    const draftId = draft.id;
+    const product = draft.product ?? createProduct();
+    const ensured = await ensureProduct(draftId, product);
+    if (ensured.error || !ensured.id) {
+      throw new Error(ensured.error ?? 'Не удалось сохранить продукт перед загрузкой файла');
+    }
+
+    const created = await uploadAttachment({
+      userId: session.userId,
+      experimentId: draftId,
+      productId: ensured.id,
+      scope: 'product',
+      meta,
+      file: blob,
+    });
+
     setDraft((current) => {
-      if (!current) return current;
-      const product = current.product ?? createProduct();
+      if (!current || current.id !== draftId) return current;
+      const currentProduct = current.product ?? product;
       return {
         ...current,
-        product: { ...product, productAttachments: [...product.productAttachments, meta] },
+        product: {
+          ...currentProduct,
+          productAttachments: [...currentProduct.productAttachments, created],
+        },
       };
     });
     setDirty(true);
   }
 
   async function removeProductAttachment(id: string) {
-    await deleteFile(id);
+    if (!draft?.product) return;
+    const target = draft.product.productAttachments.find((attachment) => attachment.id === id);
+    if (!target) return;
+
+    const draftId = draft.id;
+    await deleteAttachment(target);
     setDraft((current) => {
-      if (!current?.product) return current;
+      if (!current?.product || current.id !== draftId) return current;
       return {
         ...current,
         product: {
@@ -217,72 +375,141 @@ export default function App() {
   }
 
   async function duplicate() {
-    if (!draft) return;
+    if (!draft || !session) return;
 
     const copy = duplicateExperiment(draft);
 
-    const pairs: Array<[string, string]> = [];
-    draft.attachments.forEach((attachment, index) => {
+    // Несохранённый черновик копируем локально: в базе его ещё нет.
+    if (!isPersisted) {
+      setDraft(copy);
+      setErrors({});
+      setDirty(true);
+      return;
+    }
+
+    const pairs: Array<{
+      source: AttachmentMeta;
+      target: AttachmentMeta;
+      scope: 'experiment' | 'product';
+    }> = [];
+
+    draft.attachments.forEach((source, index) => {
       const target = copy.attachments[index];
-      if (target) pairs.push([attachment.id, target.id]);
+      if (target) pairs.push({ source, target, scope: 'experiment' });
     });
-    (draft.product?.productAttachments ?? []).forEach((attachment, index) => {
+    (draft.product?.productAttachments ?? []).forEach((source, index) => {
       const target = copy.product?.productAttachments[index];
-      if (target) pairs.push([attachment.id, target.id]);
+      if (target) pairs.push({ source, target, scope: 'product' });
     });
 
-    await Promise.all(
-      pairs.map(async ([from, to]) => {
-        try {
-          const blob = await getFile(from);
-          if (blob) await putFile(to, blob);
-        } catch {
-          /* файл не скопирован — запись всё равно создаём */
+    let copyError: string | null = null;
+    for (const pair of pairs) {
+      try {
+        const path = await copyAttachmentFile({
+          userId: session.userId,
+          experimentId: copy.id,
+          source: pair.source,
+          targetId: pair.target.id,
+        });
+        pair.target.storagePath = path;
+      } catch (error) {
+        copyError = error instanceof Error ? error.message : 'Не удалось скопировать файл';
+        if (pair.scope === 'experiment') {
+          copy.attachments = copy.attachments.filter((item) => item.id !== pair.target.id);
+        } else if (copy.product) {
+          copy.product.productAttachments = copy.product.productAttachments.filter(
+            (item) => item.id !== pair.target.id,
+          );
         }
-      }),
-    );
+      }
+    }
 
-    setDraft(copy);
+    setSaving(true);
+    const result = await createExperimentRecord(session.userId, copy);
+    setSaving(false);
+
+    if (result.error || !result.experiment) {
+      setStorageError(result.error ?? 'Не удалось создать копию записи');
+      return;
+    }
+
+    setExperiments((current) => upsert(current, result.experiment as Experiment));
+    setDraft(result.experiment);
     setErrors({});
-    setDirty(true);
+    setDirty(false);
+    setStorageError(
+      copyError ? `Копия создана, но не все файлы скопированы: ${copyError}` : null,
+    );
   }
 
-  function save() {
-    if (!draft) return;
+  async function save() {
+    if (!draft || !session || saving) return;
 
     const nextErrors = validateExperiment(draft);
     setErrors(nextErrors);
     if (hasErrors(nextErrors)) return;
 
-    const saved: Experiment = {
+    const savedDraft: Experiment = {
       ...draft,
       title: draft.title.trim(),
       updatedAt: new Date().toISOString(),
     };
 
-    const next = upsert(experiments, saved);
-    setStorageError(saveExperiments(window.localStorage, next));
-    setExperiments(next);
-    setDraft(saved);
+    setSaving(true);
+    setStorageError(null);
+
+    const result = isPersisted
+      ? await updateExperimentRecord(session.userId, savedDraft)
+      : await createExperimentRecord(session.userId, savedDraft);
+
+    setSaving(false);
+
+    if (result.error || !result.experiment) {
+      setStorageError(result.error ?? 'Не удалось сохранить запись');
+      return;
+    }
+
+    setExperiments((current) => upsert(current, result.experiment as Experiment));
+    setDraft(result.experiment);
     setDirty(false);
+    setErrors({});
   }
 
-  function remove() {
-    if (!draft) return;
+  async function remove() {
+    if (!draft || !session) return;
+
     const confirmed = window.confirm('Удалить запись? Действие необратимо.');
     if (!confirmed) return;
 
-    void deleteFiles([
-      ...draft.attachments.map((attachment) => attachment.id),
-      ...(draft.product?.productAttachments ?? []).map((attachment) => attachment.id),
-    ]).catch(() => undefined);
+    if (!isPersisted) {
+      setDraft(null);
+      setDirty(false);
+      setErrors({});
+      return;
+    }
 
-    const next = experiments.filter((experiment) => experiment.id !== draft.id);
-    setStorageError(saveExperiments(window.localStorage, next));
-    setExperiments(next);
+    setSaving(true);
+    const result = await deleteExperimentRecord(session.userId, draft.id);
+    setSaving(false);
+
+    if (result.error) {
+      setStorageError(result.error);
+      return;
+    }
+
+    setExperiments((current) => current.filter((experiment) => experiment.id !== draft.id));
     setDraft(null);
     setDirty(false);
     setErrors({});
+    setStorageError(null);
+  }
+
+  if (configError) {
+    return <ConfigErrorScreen message={configError} />;
+  }
+
+  if (!authReady) {
+    return <LoadingScreen message="Проверяю сессию…" />;
   }
 
   if (!session) {
@@ -297,7 +524,7 @@ export default function App() {
             Лабораторный журнал
           </h1>
           <p className="mt-1 text-[13px] text-muted-foreground">
-            Эксперименты хранятся локально в браузере — записи не покидают эту машину
+            Данные хранятся в Supabase и доступны только вам
           </p>
         </div>
 
@@ -314,11 +541,11 @@ export default function App() {
           </Button>
           <span
             className="rounded-full border border-border bg-card px-3 py-1.5 text-[13px] font-medium"
-            title={`Способ входа: ${session.method === 'google' ? 'внешний аккаунт' : session.method === 'email_code' ? 'код из письма' : 'почта и пароль'}`}
+            title={session.email}
           >
-            {session.user}
+            {session.name}
           </span>
-          <Button type="button" variant="ghost" size="sm" onClick={handleLogout}>
+          <Button type="button" variant="ghost" size="sm" onClick={() => void handleLogout()}>
             <LogOut />
             Выйти
           </Button>
@@ -340,42 +567,48 @@ export default function App() {
         </div>
       )}
 
-      <main className="grid items-start gap-4 lg:grid-cols-[340px_minmax(0,1fr)]">
-        <ExperimentList
-          experiments={visibleExperiments}
-          totalCount={experiments.length}
-          selectedId={draft?.id ?? null}
-          query={query}
-          statusFilter={statusFilter}
-          onQueryChange={setQuery}
-          onStatusFilterChange={setStatusFilter}
-          onSelect={openExperiment}
-          onCreate={startNew}
-        />
-
-        {draft ? (
-          <ExperimentEditor
-            draft={draft}
-            dirty={dirty}
-            errors={errors}
-            onChange={patchDraft}
-            onReagentChange={patchReagent}
-            onAddReagent={addReagent}
-            onRemoveReagent={removeReagent}
-            onReorderReagents={reorderReagents}
-            onProductChange={patchProduct}
-            onAddAttachment={addAttachment}
-            onRemoveAttachment={removeAttachment}
-            onAddProductAttachment={addProductAttachment}
-            onRemoveProductAttachment={removeProductAttachment}
-            onDuplicate={duplicate}
-            onSave={save}
-            onDelete={remove}
+      {loading ? (
+        <LoadingScreen message="Загружаю журнал…" />
+      ) : (
+        <main className="grid items-start gap-4 lg:grid-cols-[340px_minmax(0,1fr)]">
+          <ExperimentList
+            experiments={visibleExperiments}
+            totalCount={experiments.length}
+            selectedId={draft?.id ?? null}
+            query={query}
+            statusFilter={statusFilter}
+            onQueryChange={setQuery}
+            onStatusFilterChange={setStatusFilter}
+            onSelect={openExperiment}
+            onCreate={startNew}
           />
-        ) : (
-          <Dashboard experiments={experiments} onOpen={openExperiment} />
-        )}
-      </main>
+
+          {draft ? (
+            <ExperimentEditor
+              draft={draft}
+              dirty={dirty}
+              saving={saving}
+              attachmentsDisabled={!isPersisted}
+              errors={errors}
+              onChange={patchDraft}
+              onReagentChange={patchReagent}
+              onAddReagent={addReagent}
+              onRemoveReagent={removeReagent}
+              onReorderReagents={reorderReagents}
+              onProductChange={patchProduct}
+              onAddAttachment={addAttachment}
+              onRemoveAttachment={removeAttachment}
+              onAddProductAttachment={addProductAttachment}
+              onRemoveProductAttachment={removeProductAttachment}
+              onDuplicate={() => void duplicate()}
+              onSave={() => void save()}
+              onDelete={() => void remove()}
+            />
+          ) : (
+            <Dashboard experiments={experiments} onOpen={openExperiment} />
+          )}
+        </main>
+      )}
     </div>
   );
 }

@@ -2,7 +2,7 @@
 
 > **Для кого этот файл.** Для того, кто раньше не работал с Supabase и хочет пройти путь «пустой аккаунт → рабочая база с защитой строк» без магии. Все шаги — руками, через сайт Supabase, с проверкой после каждого этапа.
 
-> **Что делает этот шаг.** Готовит **базу данных**: четыре таблицы, внешние ключи, Row Level Security и два тестовых пользователя. Приложение пока **не трогаем**: оно по-прежнему хранит всё в `localStorage` и `IndexedDB` и работает как раньше. Переписывать код будем следующим шагом, когда база уже проверена.
+> **Что делает этот шаг.** Готовит **базу данных**: четыре таблицы, внешние ключи, Row Level Security, приватный бакет Storage и двух тестовых пользователей. Приложение уже подключено к этому проекту: записи и файлы хранятся в Supabase, вход идёт через Supabase Auth. Инструкция ниже остаётся актуальной для нового проекта или для повторной проверки.
 
 ---
 
@@ -12,7 +12,7 @@
 |---|---|
 | [`supabase/01_schema.sql`](./supabase/01_schema.sql) | Таблицы `experiments`, `reagents`, `products`, `attachments`, внешние ключи, ограничения, индексы, триггер `updated_at` |
 | [`supabase/02_rls.sql`](./supabase/02_rls.sql) | Права (`GRANT`) и Row Level Security: политики `SELECT` / `INSERT` / `UPDATE` / `DELETE` «только свои строки» |
-| [`supabase/03_storage.sql`](./supabase/03_storage.sql) | Необязательный: приватный бакет `attachments` для файлов и политики Storage. Понадобится, когда вложения переедут из `IndexedDB` |
+| [`supabase/03_storage.sql`](./supabase/03_storage.sql) | **Обязательный:** приватный бакет `attachments` для файлов и политики Storage. Без него загрузка вложений вернёт ошибку |
 | [`.env.example`](./.env.example) | Шаблон переменных окружения (хранится в git) |
 | [`.env.local`](./.env.local) | Ваши реальные значения (в git не попадает) |
 | `SUPABASE_SETUP.md` | Этот файл |
@@ -107,7 +107,7 @@ erDiagram
     }
 ```
 
-Как это соотносится с тем, что лежит в `localStorage` сейчас:
+Как модель приложения соотносится с таблицами:
 
 | В приложении (см. [`ARCHITECTURE.md`](./ARCHITECTURE.md), §2) | В базе |
 |---|---|
@@ -115,7 +115,7 @@ erDiagram
 | `Experiment.product` — объект или `null` | таблица `products`, строка есть → продукт задан, строки нет → `null` |
 | `Experiment.attachments[]` | `attachments` с `scope = 'experiment'` |
 | `Product.productAttachments[]` | `attachments` с `scope = 'product'` и заполненным `product_id` |
-| `AttachmentMeta.id` = ключ блоба в `IndexedDB` | `attachments.id` + путь к файлу в Storage (`storage_path`) |
+| `AttachmentMeta.id` + `storagePath` | `attachments.id` + путь к файлу в Storage (`storage_path`) |
 
 ### 3.2. Пять решений, которые стоит понимать
 
@@ -189,7 +189,7 @@ VITE_SUPABASE_ANON_KEY=sb_publishable_xxxxxxxxxxxxxxxxxxxx
 - `.env.local` в git не попадает — это проверено в [`.gitignore`](./.gitignore). Файл `.env.example` нужен, чтобы другой человек знал, какие переменные заполнить;
 - Vite читает `.env.local` **только при запуске**. После правки перезапустите dev-сервер (`Ctrl+C`, затем `.\run.cmd dev`).
 
-**Шаг 5. Проверка.** В файле нет пустых значений, нет слова «ВАШ», ключ начинается на `sb_publishable_` или `eyJ`. Пока приложение эти переменные не использует — это нормально: подключение будет на следующем шаге. Сейчас мы просто держим их под рукой.
+**Шаг 5. Проверка.** В файле нет пустых значений, нет слова «ВАШ», ключ начинается на `sb_publishable_` или `eyJ`. После заполнения перезапустите dev-сервер: приложение читает эти переменные при старте.
 
 ---
 
@@ -335,7 +335,7 @@ rollback;
 
 Аноним не должен видеть вообще ничего: у роли `anon` нет ни прав на таблицы, ни политик.
 
-**Уборка.** Тестовые записи можно оставить (пригодятся на следующем шаге) или удалить:
+**Уборка.** Тестовые записи можно оставить для ручной проверки в приложении или удалить:
 
 ```sql
 delete from public.experiments
@@ -355,9 +355,9 @@ where title in ('Синтез аспирина (Анна)', 'Опыт Борис
 
 ---
 
-## 8. Файлы: бакет `attachments` (необязательно, но пригодится)
+## 8. Файлы: бакет `attachments` (обязательный шаг)
 
-Пока файлы лежат в `IndexedDB` браузера, этот раздел можно пропустить: таблица `attachments` уже готова, а `03_storage.sql` понадобится на следующем шаге, когда вложения будут уходить в облако.
+Без этого раздела приложение работает с записями, но **не сможет загружать файлы**: таблица `attachments` ссылается на объект в Storage, а политики бакета проверяют владельца.
 
 Что он делает:
 
@@ -395,26 +395,31 @@ where title in ('Синтез аспирина (Анна)', 'Опыт Борис
 | `duplicate key value violates unique constraint "attachments_storage_path_key"` | два файла получили одинаковый `storage_path` | путь должен включать `attachment_id` (он уникален) |
 | `insert or update on table "attachments" violates foreign key constraint` | `experiment_id` / `product_id` не существует или принадлежит другому пользователю | сначала создать эксперимент, затем вложение |
 | `current transaction is aborted, commands ignored until end of transaction block` | в прошлом запуске была ошибка (например, ожидаемая в §7.3), транзакция осталась открытой | выполните отдельным запросом `rollback;` |
+| Приложение: «Не настроено подключение к Supabase» | пустые `VITE_SUPABASE_*` или dev-сервер не перезапущен | заполнить `.env.local`, `Ctrl+C`, снова `.\run.cmd dev` |
+| Приложение: «Бакет attachments не создан» | не выполнен `03_storage.sql` | применить скрипт или создать бакет вручную по §8 |
+| Приложение: «Сначала сохраните запись, затем прикрепляйте файлы» | у нового черновика ещё нет `experiment_id` | нажать «Сохранить», затем повторить загрузку |
+| Приложение: «Нет доступа к данным. Войдите заново» | истекла сессия или не выполнен `02_rls.sql` | выйти и войти снова; проверить RLS и `GRANT` |
 
 ---
 
-## 10. Что дальше (следующий шаг — код)
+## 10. Что уже подключено в приложении
 
-Когда §5–§7 пройдены и база отвечает, можно переписывать приложение. Порядок, который не ломает расчёты и интерфейс:
+База и Storage используются кодом; отдельного «следующего шага» больше нет. Что проверить после настройки проекта:
 
-1. `pnpm add @supabase/supabase-js` и клиент `src/supabase.ts` (`createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY)`).
-2. **Вход**: `src/auth.ts` вместо mock — `supabase.auth.signInWithPassword`, `onAuthStateChange`, `signOut`. Экран входа уже готов, меняется только источник сессии.
-3. **Данные**: репозиторий вместо `loadExperiments`/`saveExperiments` — `from('experiments').select(...)` с вложенными `reagents` и `products`, запись через upsert + замена строк реагентов по `position`.
-4. **Файлы**: `src/files.ts` вместо `IndexedDB` — `storage.from('attachments').upload(...)`, `createSignedUrl`.
-5. **Документы**: обновить [`PRD.md`](./PRD.md), [`ARCHITECTURE.md`](./ARCHITECTURE.md) (появятся `userId`, серверное хранение, настоящая авторизация вместо mock) и [`README.md`](./README.md).
+1. **Клиент** — [`src/supabase.ts`](./src/supabase.ts) читает `VITE_SUPABASE_URL` и `VITE_SUPABASE_ANON_KEY` из `.env.local`; после правки env перезапустите `.\run.cmd dev`.
+2. **Вход** — [`src/auth.ts`](./src/auth.ts): `signInWithPassword`, `getSession`, `onAuthStateChange`, `signOut`. Сессия восстанавливается после F5.
+3. **Данные** — [`src/storage.ts`](./src/storage.ts): вложенный `select` экспериментов с реагентами, продуктом и вложениями; создание/обновление/удаление с учётом внешних ключей.
+4. **Файлы** — [`src/files.ts`](./src/files.ts): `storage.from('attachments').upload(...)`, `download`, `remove`; метаданные — в таблице `attachments`.
+5. **Изоляция** — проверьте вторым пользователем: он не должен видеть записи первого (RLS).
+6. **Документы** — [`PRD.md`](./PRD.md), [`ARCHITECTURE.md`](./ARCHITECTURE.md), [`README.md`](./README.md), [`AGENTS.md`](./AGENTS.md).
 
-До этого шага правило проекта действует как обычно: сначала фиксируем изменение поведения в PRD, потом код (см. [`AGENTS.md`](./AGENTS.md)).
+Если приложение пишет «Не настроено подключение к Supabase», проверьте `.env.local` и перезапуск dev-сервера. Если файл не загружается — проверьте, что применён `03_storage.sql` и бакет `attachments` существует.
 
 ---
 
 ## Приложение А. Карта полей: приложение → база
 
-Пригодится на следующем шаге, когда будем писать маппинг `snake_case ↔ camelCase`.
+Используется в маппинге `snake_case ↔ camelCase` в [`src/storage.ts`](./src/storage.ts).
 
 ### `experiments`
 

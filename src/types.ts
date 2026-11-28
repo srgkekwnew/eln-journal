@@ -45,13 +45,16 @@ export interface Product {
   productAttachments: AttachmentMeta[];
 }
 
-/** Метаданные приложенного файла; содержимое лежит в IndexedDB. */
+/** Метаданные приложенного файла; содержимое лежит в Supabase Storage. */
 export interface AttachmentMeta {
+  /** id строки в таблице attachments и часть пути в бакете. */
   id: string;
   name: string;
   mime: string;
   size: number;
   addedAt: string;
+  /** Путь в бакете attachments; заполняется после загрузки файла. */
+  storagePath?: string;
 }
 
 /** Запись лабораторного журнала. */

@@ -3,22 +3,32 @@ import { Download, Paperclip, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { newId } from '../factory';
 import { formatDateTime } from '../format';
-import { formatBytes, getFile, MAX_ATTACHMENT_BYTES } from '../files';
+import {
+  downloadAttachment,
+  formatBytes,
+  MAX_ATTACHMENT_BYTES,
+} from '../files';
 import type { AttachmentMeta } from '../types';
 
 interface Props {
   attachments: AttachmentMeta[];
   onAdd: (meta: AttachmentMeta, blob: Blob) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
+  /** У несохранённой записи прикреплять файлы нельзя: нет experiment_id. */
+  disabled?: boolean;
 }
 
-export default function Attachments({ attachments, onAdd, onRemove }: Props) {
+function errorText(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+export default function Attachments({ attachments, onAdd, onRemove, disabled = false }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function handleFiles(files: FileList | null) {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0 || disabled) return;
 
     setError(null);
     setBusy(true);
@@ -39,8 +49,8 @@ export default function Attachments({ attachments, onAdd, onRemove }: Props) {
 
       try {
         await onAdd(meta, file);
-      } catch {
-        setError('Не удалось сохранить файл в браузере — возможно, закончилось место.');
+      } catch (uploadError) {
+        setError(errorText(uploadError, 'Не удалось загрузить файл в Supabase.'));
       }
     }
 
@@ -55,19 +65,15 @@ export default function Attachments({ attachments, onAdd, onRemove }: Props) {
   async function handleDownload(attachment: AttachmentMeta) {
     setError(null);
     try {
-      const blob = await getFile(attachment.id);
-      if (!blob) {
-        setError('Файл не найден в хранилище браузера.');
-        return;
-      }
+      const blob = await downloadAttachment(attachment);
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
       link.download = attachment.name;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch {
-      setError('Не удалось открыть файл.');
+    } catch (downloadError) {
+      setError(errorText(downloadError, 'Не удалось скачать файл.'));
     }
   }
 
@@ -78,8 +84,8 @@ export default function Attachments({ attachments, onAdd, onRemove }: Props) {
     setError(null);
     try {
       await onRemove(attachment.id);
-    } catch {
-      setError('Не удалось удалить файл.');
+    } catch (removeError) {
+      setError(errorText(removeError, 'Не удалось удалить файл.'));
     }
   }
 
@@ -90,13 +96,15 @@ export default function Attachments({ attachments, onAdd, onRemove }: Props) {
           type="button"
           variant="dashed"
           size="sm"
-          disabled={busy}
+          disabled={busy || disabled}
           onClick={() => inputRef.current?.click()}
         >
           <Paperclip />
           {busy ? 'Загружаю…' : 'Прикрепить файл'}
         </Button>
-        <span className="text-xs text-muted-foreground">До 25 МБ на файл</span>
+        <span className="text-xs text-muted-foreground">
+          {disabled ? 'Сначала сохраните запись — потом можно прикреплять файлы.' : 'До 25 МБ на файл'}
+        </span>
         <input
           ref={inputRef}
           type="file"

@@ -27,6 +27,7 @@ interface Props {
   theoreticalG: number | null;
   percent: number | null;
   errors: ValidationErrors;
+  attachmentsDisabled: boolean;
   onChange: (patch: Partial<Product>) => void;
   onAddProductAttachment: (meta: AttachmentMeta, blob: Blob) => Promise<void>;
   onRemoveProductAttachment: (id: string) => Promise<void>;
@@ -50,6 +51,7 @@ export default function ProductFields({
   theoreticalG,
   percent,
   errors,
+  attachmentsDisabled,
   onChange,
   onAddProductAttachment,
   onRemoveProductAttachment,
@@ -317,6 +319,7 @@ export default function ProductFields({
         </div>
         <Attachments
           attachments={product.productAttachments}
+          disabled={attachmentsDisabled}
           onAdd={onAddProductAttachment}
           onRemove={onRemoveProductAttachment}
         />

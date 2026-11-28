@@ -11,7 +11,7 @@ interface State {
 
 /**
  * Ловит ошибки рендера и не даёт приложению «схлопнуться» в пустой экран.
- * Данные журнала лежат в localStorage, поэтому перезагрузка ничего не теряет.
+ * Данные журнала лежат в Supabase, поэтому перезагрузка ничего не теряет.
  */
 export default class ErrorBoundary extends Component<Props, State> {
   state: State = { error: null };
@@ -43,7 +43,7 @@ export default class ErrorBoundary extends Component<Props, State> {
           <h1 className="text-[18px] font-semibold">Что-то пошло не так</h1>
           <p className="mt-2 text-[13px] text-muted-foreground">
             Интерфейс остановился из-за ошибки. Записи журнала не потеряны — они сохранены в
-            браузере. Перезагрузите страницу, чтобы продолжить работу.
+            Supabase. Перезагрузите страницу, чтобы продолжить работу.
           </p>
 
           <pre className="mt-4 max-h-40 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap text-danger">

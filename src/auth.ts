@@ -1,52 +1,47 @@
 /**
- * Демонстрационный (mock) вход.
+ * Авторизация через Supabase Auth.
  *
- * Три сценария по лекции: почта и пароль, код из письма, внешний аккаунт (Google).
- * Настоящих проверок нет: личность не подтверждается, письма не отправляются,
- * OAuth не вызывается. Сессия — объект в localStorage, права не разграничиваются.
+ * Вход — только почта и пароль (`signInWithPassword`). Сессию хранит и
+ * обновляет сам supabase-js, поэтому после перезагрузки она восстанавливается
+ * автоматически. Своих ключей в localStorage приложение не пишет.
  */
 
-export type AuthMethod = 'password' | 'email_code' | 'google';
+import type { Session as SupabaseSession, User } from '@supabase/supabase-js';
+import { getSupabase } from './supabase';
 
-/** Ключ сессии (PRD, раздел 6). */
-export const SESSION_KEY = 'eln.v1.session';
-
-/** Прежний ключ: хранил только имя пользователя. Читается для совместимости. */
-export const LEGACY_USER_KEY = 'eln.v1.user';
-
-/** Сколько цифр в коде из письма. */
-export const CODE_LENGTH = 4;
-
-/** Демо-аккаунт для входа через «Google». */
-export const GOOGLE_DEMO_EMAIL = 'user@gmail.com';
+/** Прежние ключи mock-входа: удаляем, чтобы старые данные не путали приложение. */
+const LEGACY_SESSION_KEY = 'eln.v1.session';
+const LEGACY_USER_KEY = 'eln.v1.user';
 
 export interface Session {
-  /** Отображаемое имя в шапке (совпадает с email). */
-  user: string;
+  /** UUID пользователя в Supabase Auth. */
+  userId: string;
   email: string;
-  method: AuthMethod;
-  isAuth: true;
-  /** ISO-время входа. */
-  loggedInAt: string;
+  /** Отображаемое имя в шапке (имя из профиля или email). */
+  name: string;
 }
 
-const AUTH_METHODS: readonly AuthMethod[] = ['password', 'email_code', 'google'];
+export interface AuthResult {
+  session: Session | null;
+  error: string | null;
+}
 
-type ReadableStorage = Pick<Storage, 'getItem'>;
-type WritableStorage = Pick<Storage, 'setItem'>;
-type RemovableStorage = Pick<Storage, 'removeItem'>;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+interface ErrorLike {
+  message?: string;
+  code?: string;
+  status?: number;
 }
 
 export function normalizeEmail(value: string): string {
   return value.trim();
 }
 
-/** Проверяем только заполненность — по условию задачи mock не валидирует формат. */
 export function validateEmail(value: string): string | null {
-  if (normalizeEmail(value).length === 0) return 'Введите email';
+  const email = normalizeEmail(value);
+  if (email.length === 0) return 'Введите email';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return 'Проверьте email: например, anna@example.test';
+  }
   return null;
 }
 
@@ -55,83 +50,122 @@ export function validatePassword(value: string): string | null {
   return null;
 }
 
-/** Код принимается любой, но должен быть ровно 4 цифры. */
-export function validateCode(value: string): string | null {
-  if (!new RegExp(`^\\d{${CODE_LENGTH}}$`).test(value.trim())) {
-    return `Код должен состоять из ${CODE_LENGTH} цифр`;
+/** Переводит ошибку Supabase Auth в понятное пользователю сообщение. */
+export function mapAuthError(error: ErrorLike | null | undefined): string {
+  if (!error) return 'Не удалось войти. Попробуйте ещё раз.';
+
+  const message = (error.message ?? '').toLowerCase();
+  const code = (error.code ?? '').toLowerCase();
+
+  if (message.includes('invalid login credentials') || code === 'invalid_credentials') {
+    return 'Неверный email или пароль';
   }
-  return null;
+  if (message.includes('email not confirmed') || code === 'email_not_confirmed') {
+    return 'Почта не подтверждена. Подтвердите адрес и попробуйте снова';
+  }
+  if (
+    message.includes('too many requests') ||
+    message.includes('rate limit') ||
+    message.includes('for security purposes') ||
+    error.status === 429
+  ) {
+    return 'Слишком много попыток входа. Подождите минуту и повторите';
+  }
+  if (
+    message.includes('failed to fetch') ||
+    message.includes('fetch failed') ||
+    message.includes('network') ||
+    message.includes('timed out')
+  ) {
+    return 'Нет связи с сервером. Проверьте интернет и повторите';
+  }
+  if (message.includes('invalid api key') || message.includes('no api key')) {
+    return 'Неверный ключ Supabase. Проверьте .env.local и перезапустите dev-сервер';
+  }
+
+  return 'Не удалось войти. Попробуйте ещё раз.';
 }
 
-export function createSession(input: {
-  email: string;
-  method: AuthMethod;
-  user?: string;
-  now?: Date;
-}): Session {
-  const email = normalizeEmail(input.email);
+/** Преобразует пользователя Supabase в сессию приложения. */
+export function toSession(user: User | null | undefined): Session | null {
+  if (!user || !user.id || !user.email) return null;
+
+  const metadata = user.user_metadata as Record<string, unknown> | undefined;
+  const candidate = metadata?.full_name ?? metadata?.name ?? metadata?.display_name;
+  const name = typeof candidate === 'string' && candidate.trim().length > 0 ? candidate.trim() : user.email;
+
   return {
-    user: input.user?.trim() || email,
-    email,
-    method: input.method,
-    isAuth: true,
-    loggedInAt: (input.now ?? new Date()).toISOString(),
+    userId: user.id,
+    email: user.email,
+    name,
   };
 }
 
-export function isAuthMethod(value: unknown): value is AuthMethod {
-  return typeof value === 'string' && (AUTH_METHODS as readonly string[]).includes(value);
+function sessionFromSupabase(session: SupabaseSession | null): Session | null {
+  return toSession(session?.user);
 }
 
-export function isSession(value: unknown): value is Session {
-  if (!isRecord(value)) return false;
-  return (
-    value.isAuth === true &&
-    typeof value.user === 'string' &&
-    value.user.trim().length > 0 &&
-    typeof value.email === 'string' &&
-    isAuthMethod(value.method) &&
-    typeof value.loggedInAt === 'string'
-  );
-}
-
-export function readSession(storage?: ReadableStorage): Session | null {
-  if (!storage) return null;
-
+/** Вход по email и паролю. */
+export async function signIn(email: string, password: string): Promise<AuthResult> {
   try {
-    const raw = storage.getItem(SESSION_KEY);
-    if (raw) {
-      const parsed: unknown = JSON.parse(raw);
-      if (isSession(parsed)) {
-        return { ...parsed, user: parsed.user.trim() };
-      }
+    const { data, error } = await getSupabase().auth.signInWithPassword({
+      email: normalizeEmail(email),
+      password,
+    });
+
+    if (error) return { session: null, error: mapAuthError(error) };
+
+    const session = sessionFromSupabase(data.session);
+    if (!session) {
+      return { session: null, error: 'Не удалось войти. Попробуйте ещё раз.' };
     }
-  } catch {
-    /* повреждённая сессия — ведём себя как гость, но проверяем старый ключ */
-  }
 
+    return { session, error: null };
+  } catch (error) {
+    return { session: null, error: mapAuthError(error as ErrorLike) };
+  }
+}
+
+/** Выход. Возвращает текст ошибки или null. */
+export async function signOut(): Promise<string | null> {
   try {
-    const legacy = storage.getItem(LEGACY_USER_KEY);
-    const name = legacy?.trim() ?? '';
-    if (name.length === 0) return null;
-
-    return {
-      user: name,
-      email: name.includes('@') ? name : '',
-      method: 'password',
-      isAuth: true,
-      loggedInAt: new Date().toISOString(),
-    };
-  } catch {
-    return null;
+    const { error } = await getSupabase().auth.signOut();
+    return error ? mapAuthError(error) : null;
+  } catch (error) {
+    return mapAuthError(error as ErrorLike);
   }
 }
 
-export function storeSession(storage: WritableStorage, session: Session): void {
-  storage.setItem(SESSION_KEY, JSON.stringify(session));
+/** Текущая сессия из локального хранилища SDK (без сети). */
+export async function getCurrentSession(): Promise<AuthResult> {
+  try {
+    const { data, error } = await getSupabase().auth.getSession();
+    if (error) return { session: null, error: mapAuthError(error) };
+    return { session: sessionFromSupabase(data.session), error: null };
+  } catch (error) {
+    return { session: null, error: mapAuthError(error as ErrorLike) };
+  }
 }
 
-export function clearSession(storage: RemovableStorage): void {
-  storage.removeItem(SESSION_KEY);
-  storage.removeItem(LEGACY_USER_KEY);
+/**
+ * Подписка на вход/выход/обновление токена.
+ * Возвращает функцию отписки.
+ */
+export function onAuthChange(callback: (session: Session | null) => void): () => void {
+  const { data } = getSupabase().auth.onAuthStateChange((_event, session) => {
+    callback(sessionFromSupabase(session));
+  });
+
+  return () => data.subscription.unsubscribe();
+}
+
+/** Удаляет ключи прежнего mock-входа и старый ключ с именем. */
+export function clearLegacyAuthKeys(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(LEGACY_SESSION_KEY);
+    window.localStorage.removeItem(LEGACY_USER_KEY);
+  } catch {
+    /* localStorage может быть недоступен — это не мешает работе */
+  }
 }

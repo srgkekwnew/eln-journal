@@ -34,6 +34,9 @@ import StatusBadge, { STATUS_OPTIONS } from './StatusBadge';
 interface Props {
   draft: Experiment;
   dirty: boolean;
+  saving: boolean;
+  /** У несохранённой записи нет experiment_id — файлы прикреплять нельзя. */
+  attachmentsDisabled: boolean;
   errors: ValidationErrors;
   onChange: (patch: Partial<Experiment>) => void;
   onReagentChange: (id: string, patch: Partial<Reagent>) => void;
@@ -73,6 +76,8 @@ function SectionCard({
 export default function ExperimentEditor({
   draft,
   dirty,
+  saving,
+  attachmentsDisabled,
   errors,
   onChange,
   onReagentChange,
@@ -115,25 +120,26 @@ export default function ExperimentEditor({
             <Button
               type="submit"
               className="flex-1 md:flex-none"
-              disabled={yieldInvalid}
+              disabled={yieldInvalid || saving}
               title={
                 yieldInvalid
                   ? 'Выход больше 100% — исправьте массы, чтобы сохранить запись'
                   : undefined
               }
             >
-              Сохранить
+              {saving ? 'Сохраняю…' : 'Сохранить'}
             </Button>
             <Button
               type="button"
               variant="secondary"
+              disabled={saving}
               onClick={onDuplicate}
               title="Создать копию записи"
             >
               <Copy />
               Дублировать
             </Button>
-            <Button type="button" variant="danger" onClick={onDelete}>
+            <Button type="button" variant="danger" disabled={saving} onClick={onDelete}>
               Удалить
             </Button>
           </div>
@@ -261,6 +267,7 @@ export default function ExperimentEditor({
           theoreticalG={theoreticalG}
           percent={percent}
           errors={errors}
+          attachmentsDisabled={attachmentsDisabled}
           onChange={onProductChange}
           onAddProductAttachment={onAddProductAttachment}
           onRemoveProductAttachment={onRemoveProductAttachment}
@@ -298,6 +305,7 @@ export default function ExperimentEditor({
       <SectionCard icon={Paperclip} title="Файлы эксперимента">
         <Attachments
           attachments={draft.attachments}
+          disabled={attachmentsDisabled}
           onAdd={onAddAttachment}
           onRemove={onRemoveAttachment}
         />

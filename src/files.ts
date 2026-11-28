@@ -1,76 +1,210 @@
+import { getSupabase } from './supabase';
+import type { AttachmentMeta } from './types';
+
 /** Ограничение размера одного вложения (PRD, раздел 11). */
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
-const DB_NAME = 'eln-files';
-const STORE_NAME = 'files';
-const DB_VERSION = 1;
+/** Приватный бакет Supabase Storage (см. supabase/03_storage.sql). */
+export const ATTACHMENTS_BUCKET = 'attachments';
 
-function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof indexedDB === 'undefined') {
-      reject(new Error('Браузер не поддерживает локальное хранилище файлов'));
-      return;
+interface ErrorLike {
+  message?: string;
+  statusCode?: string | number;
+  error?: string;
+}
+
+/** Путь объекта: <user_id>/<experiment_id>/<attachment_id>. */
+export function attachmentPath(
+  userId: string,
+  experimentId: string,
+  attachmentId: string,
+): string {
+  return `${userId}/${experimentId}/${attachmentId}`;
+}
+
+/** Переводит ошибку Storage/PostgREST в понятное сообщение. */
+export function mapStorageError(
+  error: ErrorLike | null | undefined,
+  fallback = 'Не удалось выполнить операцию с файлом. Попробуйте ещё раз.',
+): string {
+  if (!error) return fallback;
+
+  const message = `${error.message ?? ''} ${error.error ?? ''}`.toLowerCase();
+  const status = String(error.statusCode ?? '');
+
+  if (message.includes('bucket not found')) {
+    return 'Бакет attachments не создан. Примените supabase/03_storage.sql';
+  }
+  if (message.includes('payload too large') || message.includes('maximum allowed size')) {
+    return 'Файл больше 25 МБ — выберите файл меньше';
+  }
+  if (
+    message.includes('failed to fetch') ||
+    message.includes('fetch failed') ||
+    message.includes('network') ||
+    message.includes('timed out')
+  ) {
+    return 'Нет связи с сервером Supabase. Проверьте интернет и повторите';
+  }
+  if (
+    message.includes('unauthorized') ||
+    message.includes('row-level security') ||
+    message.includes('permission denied') ||
+    status === '401' ||
+    status === '403'
+  ) {
+    return 'Нет доступа к файлу. Войдите заново';
+  }
+  if (message.includes('not found') || status === '404') {
+    return 'Файл не найден в хранилище';
+  }
+
+  return fallback;
+}
+
+interface UploadInput {
+  userId: string;
+  experimentId: string;
+  productId: string | null;
+  scope: 'experiment' | 'product';
+  meta: AttachmentMeta;
+  file: Blob;
+}
+
+/**
+ * Загружает файл в Storage и сразу создаёт строку в attachments.
+ * При ошибке вставки метаданных удаляет уже загруженный объект.
+ */
+export async function uploadAttachment(input: UploadInput): Promise<AttachmentMeta> {
+  const { userId, experimentId, productId, scope, meta, file } = input;
+
+  if (file.size > MAX_ATTACHMENT_BYTES) {
+    throw new Error('Файл больше 25 МБ — выберите файл меньше');
+  }
+
+  const supabase = getSupabase();
+  const path = meta.storagePath ?? attachmentPath(userId, experimentId, meta.id);
+
+  const { error: uploadError } = await supabase.storage
+    .from(ATTACHMENTS_BUCKET)
+    .upload(path, file, {
+      contentType: meta.mime || 'application/octet-stream',
+      upsert: false,
+    });
+
+  if (uploadError) {
+    throw new Error(mapStorageError(uploadError, 'Не удалось загрузить файл в Supabase'));
+  }
+
+  const { error: insertError } = await supabase.from('attachments').insert({
+    id: meta.id,
+    experiment_id: experimentId,
+    product_id: productId,
+    scope,
+    name: meta.name || 'файл',
+    mime: meta.mime || 'application/octet-stream',
+    size_bytes: meta.size,
+    storage_path: path,
+    added_at: meta.addedAt,
+  });
+
+  if (insertError) {
+    // Компенсация: без строки в attachments файл стал бы сиротой.
+    await supabase.storage.from(ATTACHMENTS_BUCKET).remove([path]);
+    throw new Error(mapStorageError(insertError, 'Не удалось сохранить метаданные файла'));
+  }
+
+  return { ...meta, storagePath: path };
+}
+
+/** Скачивает файл из приватного бакета. */
+export async function downloadAttachment(meta: AttachmentMeta): Promise<Blob> {
+  if (!meta.storagePath) {
+    throw new Error('Файл ещё не загружен в хранилище');
+  }
+
+  const { data, error } = await getSupabase()
+    .storage.from(ATTACHMENTS_BUCKET)
+    .download(meta.storagePath);
+
+  if (error) {
+    throw new Error(mapStorageError(error, 'Не удалось скачать файл'));
+  }
+  if (!data) {
+    throw new Error('Файл не найден в хранилище');
+  }
+
+  return data;
+}
+
+/** Удаляет объект из Storage и строку из attachments. */
+export async function deleteAttachment(meta: AttachmentMeta): Promise<void> {
+  const supabase = getSupabase();
+
+  if (meta.storagePath) {
+    const { error: storageError } = await supabase.storage
+      .from(ATTACHMENTS_BUCKET)
+      .remove([meta.storagePath]);
+    if (storageError) {
+      throw new Error(mapStorageError(storageError, 'Не удалось удалить файл из хранилища'));
     }
+  }
 
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-
-    request.onupgradeneeded = () => {
-      const database = request.result;
-      if (!database.objectStoreNames.contains(STORE_NAME)) {
-        database.createObjectStore(STORE_NAME);
-      }
-    };
-
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error('Не удалось открыть хранилище файлов'));
-  });
+  const { error } = await supabase.from('attachments').delete().eq('id', meta.id);
+  if (error) {
+    throw new Error(mapStorageError(error, 'Не удалось удалить запись о файле'));
+  }
 }
 
-async function withStore<T>(
-  mode: IDBTransactionMode,
-  run: (store: IDBObjectStore) => IDBRequest<T>,
-): Promise<T> {
-  const database = await openDatabase();
+/**
+ * Копирует объект Storage для дублирования записи.
+ * Возвращает путь нового объекта; строку attachments создаст createExperiment.
+ */
+export async function copyAttachmentFile(input: {
+  userId: string;
+  experimentId: string;
+  source: AttachmentMeta;
+  targetId: string;
+}): Promise<string> {
+  const { userId, experimentId, source, targetId } = input;
+  if (!source.storagePath) {
+    throw new Error('У исходного файла не найден путь в хранилище');
+  }
 
-  return new Promise<T>((resolve, reject) => {
-    const transaction = database.transaction(STORE_NAME, mode);
-    const request = run(transaction.objectStore(STORE_NAME));
+  const supabase = getSupabase();
+  const targetPath = attachmentPath(userId, experimentId, targetId);
 
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error('Ошибка хранилища файлов'));
-    transaction.oncomplete = () => database.close();
-    transaction.onabort = () => {
-      database.close();
-      reject(transaction.error ?? new Error('Операция с файлами отменена'));
-    };
-  });
+  const { error } = await supabase.storage
+    .from(ATTACHMENTS_BUCKET)
+    .copy(source.storagePath, targetPath);
+
+  if (!error) return targetPath;
+
+  // Резервный путь на случай, если copy недоступен: скачать и загрузить заново.
+  const blob = await downloadAttachment(source);
+  const { error: uploadError } = await supabase.storage
+    .from(ATTACHMENTS_BUCKET)
+    .upload(targetPath, blob, {
+      contentType: source.mime || 'application/octet-stream',
+      upsert: false,
+    });
+
+  if (uploadError) {
+    throw new Error(mapStorageError(uploadError, 'Не удалось скопировать файл'));
+  }
+
+  return targetPath;
 }
 
-export async function putFile(id: string, blob: Blob): Promise<void> {
-  await withStore('readwrite', (store) => store.put(blob, id));
-}
+/** Удаляет объекты эксперимента; ошибки не должны мешать удалить запись. */
+export async function deleteExperimentFiles(paths: readonly string[]): Promise<void> {
+  if (paths.length === 0) return;
 
-export async function getFile(id: string): Promise<Blob | null> {
-  const blob = await withStore<Blob | undefined>('readonly', (store) => store.get(id));
-  return blob ?? null;
-}
-
-export async function deleteFile(id: string): Promise<void> {
-  await withStore('readwrite', (store) => store.delete(id));
-}
-
-export async function deleteFiles(ids: readonly string[]): Promise<void> {
-  await Promise.all(ids.map((id) => deleteFile(id)));
-}
-
-/** Удаляет файлы, не привязанные ни к одной записи журнала (сборка мусора). */
-export async function pruneFiles(keepIds: readonly string[]): Promise<number> {
-  const keys = await withStore<IDBValidKey[]>('readonly', (store) => store.getAllKeys());
-  const keep = new Set(keepIds);
-  const orphans = keys.map(String).filter((key) => !keep.has(key));
-
-  await deleteFiles(orphans);
-  return orphans.length;
+  try {
+    await getSupabase().storage.from(ATTACHMENTS_BUCKET).remove([...paths]);
+  } catch {
+    /* объект мог быть уже удалён — запись в базе всё равно важнее */
+  }
 }
 
 export function formatBytes(bytes: number): string {

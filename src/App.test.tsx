@@ -6,32 +6,28 @@ import LoginScreen from './components/LoginScreen';
 const noop = () => undefined;
 
 describe('App (смоук-тест)', () => {
-  it('без сессии показывает экран входа с тремя способами', () => {
+  it('до восстановления сессии показывает экран загрузки', () => {
     const html = renderToStaticMarkup(<App />);
 
-    expect(html).toContain('Лабораторный журнал');
-    expect(html).toContain('Почта и пароль');
-    expect(html).toContain('Код из письма');
-    expect(html).toContain('Внешний аккаунт');
-    expect(html).toContain('Войти');
+    expect(html).toContain('Проверяю сессию');
   });
 });
 
 describe('LoginScreen', () => {
-  it('показывает предупреждение о mock-входе', () => {
-    const html = renderToStaticMarkup(<LoginScreen onLogin={noop} />);
-
-    expect(html).toContain('Учебный mock-вход');
-    expect(html).toContain('Не используйте настоящие пароли');
-    expect(html).toContain('данные не защищены');
-  });
-
-  it('по умолчанию открыта вкладка «Почта и пароль»', () => {
+  it('оставляет только вход по почте и паролю', () => {
     const html = renderToStaticMarkup(<LoginScreen onLogin={noop} />);
 
     expect(html).toContain('Email');
     expect(html).toContain('Пароль');
     expect(html).toContain('Войти');
-    expect(html).not.toContain('Получить код');
+    expect(html).not.toContain('Код из письма');
+    expect(html).not.toContain('Внешний аккаунт');
+    expect(html).not.toContain('Учебный mock-вход');
+  });
+
+  it('объясняет, где хранятся данные', () => {
+    const html = renderToStaticMarkup(<LoginScreen onLogin={noop} />);
+
+    expect(html).toContain('хранятся в Supabase');
   });
 });

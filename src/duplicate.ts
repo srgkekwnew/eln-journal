@@ -25,6 +25,7 @@ export function duplicateExperiment(source: Experiment): Experiment {
             ...attachment,
             id: newId(),
             addedAt: now,
+            storagePath: undefined,
           })),
         }
       : null,
@@ -32,6 +33,7 @@ export function duplicateExperiment(source: Experiment): Experiment {
       ...attachment,
       id: newId(),
       addedAt: now,
+      storagePath: undefined,
     })),
     createdAt: now,
     updatedAt: now,

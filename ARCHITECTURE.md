@@ -1,427 +1,420 @@
 # ARCHITECTURE.md — устройство электронного лабораторного журнала
 
-> Документ описывает **фактическую** реализацию версии v1 (этапы A–D и «фишки»), а не пожелания. Требования — в [`PRD.md`](./PRD.md), оформление — в [`DESIGN.md`](./DESIGN.md), правила работы агента — в [`AGENTS.md`](./AGENTS.md). Предложения по развитию (сервер, база данных, настоящий вход) вынесены в заключительный раздел и не являются частью текущей системы.
+> Документ описывает **фактическую** реализацию версии v1 + Supabase (этап F). Требования — в [`PRD.md`](./PRD.md), оформление — в [`DESIGN.md`](./DESIGN.md), правила работы агента — в [`AGENTS.md`](./AGENTS.md), подключение базы — в [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md).
 
-Версия документа: 15.11.2026. Соответствует состоянию кода: 120 тестов проходят, `tsc --noEmit` без ошибок, `vite build` собирается.
+Версия документа: 28.11.2026. Соответствует состоянию кода: **139 тестов проходят**, `tsc --noEmit` без ошибок, `vite build` собирается.
 
 ---
 
 ## 1. Из каких частей состоит приложение
 
-Простыми словами: это одностраничное веб-приложение, которое целиком живёт в браузере. Сервера нет. Есть один экран журнала, в нём две панели: слева список экспериментов, справа — либо обзор с графиками (когда ничего не выбрано), либо редактор записи. Все данные лежат в браузере пользователя: сами записи — в `localStorage`, приложенные файлы — в `IndexedDB`. Единственный внешний сервис — PubChem: приложение спрашивает у него формулу, молярную массу и картинку структуры по CAS-номеру, а также пиктограммы опасности GHS.
+Это одностраничное React-приложение. Собственного сервера нет: данные, вход и файлы обслуживает **Supabase** — PostgreSQL через PostgREST, Supabase Auth и приватный Supabase Storage. Единственный другой внешний сервис — PubChem: по CAS-номеру приложение получает формулу, молярную массу, 2D-структуру и пиктограммы GHS.
 
 Логически приложение делится на четыре слоя.
 
 | Слой | Что делает | Где лежит |
 |---|---|---|
-| **Интерфейс (React-компоненты)** | Экраны, панели, таблица реагентов, формы, графики, состояния интерфейса | [`src/components/`](./src/components), корневой [`src/App.tsx`](./src/App.tsx), точка входа [`src/main.tsx`](./src/main.tsx) |
-| **Логика и расчёты (чистые модули)** | Моли, лимитирующий реагент, теоретический и практический выход, валидация, поиск, нормализация данных, форматирование | [`src/calculations.ts`](./src/calculations.ts), [`src/validation.ts`](./src/validation.ts), [`src/search.ts`](./src/search.ts), [`src/storage.ts`](./src/storage.ts) (только чтение/запись и нормализация), [`src/format.ts`](./src/format.ts), [`src/inputs.ts`](./src/inputs.ts), [`src/molarMass.ts`](./src/molarMass.ts), [`src/formula.ts`](./src/formula.ts), [`src/stats.ts`](./src/stats.ts) |
-| **Хранение** | Записи — `localStorage`; файлы — `IndexedDB`; небольшие пользовательские настройки — тоже `localStorage` | [`src/storage.ts`](./src/storage.ts), [`src/files.ts`](./src/files.ts), [`src/auth.ts`](./src/auth.ts), [`src/theme.ts`](./src/theme.ts) |
+| **Интерфейс (React)** | Экраны, панели, таблица реагентов, формы, графики, состояния интерфейса | [`src/components/`](./src/components), корневой [`src/App.tsx`](./src/App.tsx), точка входа [`src/main.tsx`](./src/main.tsx) |
+| **Логика и расчёты** | Моли, лимитирующий реагент, теоретический и практический выход, валидация, поиск, нормализация, форматирование | [`src/calculations.ts`](./src/calculations.ts), [`src/validation.ts`](./src/validation.ts), [`src/search.ts`](./src/search.ts), [`src/format.ts`](./src/format.ts), [`src/inputs.ts`](./src/inputs.ts), [`src/molarMass.ts`](./src/molarMass.ts), [`src/formula.ts`](./src/formula.ts), [`src/stats.ts`](./src/stats.ts) |
+| **Доступ к данным** | Клиент Supabase, авторизация, CRUD экспериментов и дочерних таблиц, файлы в Storage | [`src/supabase.ts`](./src/supabase.ts), [`src/auth.ts`](./src/auth.ts), [`src/storage.ts`](./src/storage.ts), [`src/files.ts`](./src/files.ts) |
 | **Внешние данные** | PubChem PUG REST и PUG View через dev-прокси Vite | [`src/pubchem.ts`](./src/pubchem.ts), [`src/ghs.ts`](./src/ghs.ts), прокси в [`vite.config.ts`](./vite.config.ts) |
 
 Дополнительно:
 
-- **`src/factory.ts`** — создание пустых записей, реагентов и продукта, генерация `id`, сегодняшняя дата; там же лимит `MAX_REAGENTS = 10`.
-- **`src/duplicate.ts`** — копия эксперимента («Копия: …», новый `id`, сегодняшняя дата, статус «Черновик»).
-- **`src/components/StructureDialog.tsx`** — модальное окно структуры: крупная 2D-картинка по `CID` и ссылка на страницу соединения в PubChem; примитив — `src/components/ui/dialog.tsx` (Radix Dialog, `shadow-float`).
-- **`src/components/ui/`** — компоненты shadcn/ui (Radix): Button, Input, Label, Textarea, Select, Table, Badge, Card, Checkbox, Tooltip.
-- **`src/index.css`** — токены оформления из DESIGN.md, объявленные в Tailwind-теме.
+- **`src/factory.ts`** — пустые записи, реагенты, продукт, `newId()` (UUID), сегодняшняя дата, `MAX_REAGENTS = 10`.
+- **`src/duplicate.ts`** — чистая копия эксперимента («Копия: …», новые `id`, сегодняшняя дата, статус «Черновик»); пути файлов очищаются, потому что копирование объектов делает `App`.
+- **`src/components/StructureDialog.tsx`** — модальное окно 2D-структуры и ссылка в PubChem.
+- **`src/components/ui/`** — shadcn/ui (Radix): Button, Input, Label, Textarea, Select, Table, Badge, Card, Checkbox, Tooltip, Dialog.
+- **`src/index.css`** — токены `DESIGN.md` в Tailwind-теме.
 
-### Состояние приложения
+### 1.1. Что где хранится
 
-Всё состояние — обычные хуки React, без Redux и без сторонних стейт-менеджеров. Центральное место — [`src/App.tsx`](./src/App.tsx):
+| Данные | Где | Ключ / таблица |
+|---|---|---|
+| Эксперименты | PostgreSQL Supabase | `public.experiments` |
+| Реагенты | PostgreSQL Supabase | `public.reagents` (`experiment_id`, `position`) |
+| Продукт | PostgreSQL Supabase | `public.products` (уникальный `experiment_id`) |
+| Метаданные файлов | PostgreSQL Supabase | `public.attachments` (`scope`, `storage_path`) |
+| Содержимое файлов | Supabase Storage, приватный бакет | `attachments/<user_id>/<experiment_id>/<attachment_id>` |
+| Сессия входа | Supabase Auth (хранит SDK) | ключ вида `sb-<project-ref>-auth-token` в `localStorage` |
+| Тема интерфейса | `localStorage` браузера | `eln.v1.theme` |
+| Картинки структур и GHS | Не хранятся | запрашиваются у PubChem по `pubchemCid` |
+
+Старые ключи `eln.v1.experiments`, `eln.v1.session`, `eln.v1.user` и база `IndexedDB` `eln-files` приложением **не читаются**. Mock-ключи сессии удаляются при старте (`clearLegacyAuthKeys`), остальные остаются как исторические данные и не мешают работе.
+
+### 1.2. Состояние приложения
+
+Всё состояние — хуки React, без Redux и сторонних стейт-менеджеров. Центральное место — [`src/App.tsx`](./src/App.tsx):
 
 | Состояние | Что означает |
 |---|---|
-| `experiments` | все сохранённые записи (источник — `localStorage` при старте) |
-| `draft` | запись, открытая в редакторе; `null` — редактор закрыт, показан обзор |
+| `session` | текущий пользователь Supabase (`userId`, `email`, `name`) или `null` |
+| `authReady` | проверка сессии завершена; до этого показывается экран «Проверяю сессию…» |
+| `configError` | не заполнены `VITE_SUPABASE_*`; показывается инструкция вместо экрана входа |
+| `experiments` | загруженные записи текущего пользователя |
+| `loading` | идёт загрузка списка из Supabase |
+| `saving` | идёт сохранение/удаление/дублирование; блокирует кнопки |
+| `draft` | запись в редакторе; `null` — показан дашборд |
 | `dirty` | есть несохранённые правки (метка «● не сохранено», `confirm()` при переключении) |
-| `errors` | ошибки валидации по путям полей (`title`, `reagent.<id>.mass`, `yield`) |
-| `storageError` | сообщение о повреждённом JSON или переполнении хранилища (баннер) |
-| `session`, `theme` | сессия mock-входа (объект `Session`) и текущая тема |
+| `errors` | ошибки валидации по путям полей |
+| `storageError` | сообщение об ошибке Supabase или конфигурации (баннер) |
+| `query`, `statusFilter` | поиск и фильтр списка |
 
-**Важное правило:** вычисляемые величины не хранятся. Моли `n`, теоретический выход, выход в процентах и признак «лимитирующий» считаются на лету при каждом рендере из реагентов и продукта. В `localStorage` попадают только введённые пользователем значения и служебные метки времени.
+**Важное правило:** вычисляемые величины не хранятся. Моли `n`, теоретический выход, выход в процентах и признак «лимитирующий» считаются на лету при каждом рендере из реагентов и продукта. В базу попадают только введённые пользователем значения и служебные метки времени.
 
 ---
 
 ## 2. Сущности и поля
 
-Четыре сущности и их поля объявлены в [`src/types.ts`](./src/types.ts). Значения по умолчанию для новых объектов задаёт [`src/factory.ts`](./src/factory.ts).
+Модель приложения объявлена в [`src/types.ts`](./src/types.ts), значения по умолчанию — в [`src/factory.ts`](./src/factory.ts). В коде поля остаются **camelCase**; преобразование в `snake_case` делает [`src/storage.ts`](./src/storage.ts).
 
 ### 2.1. `Experiment` — запись эксперимента
 
-Главная сущность: один опыт лабораторного журнала.
-
 | Поле | Тип | Обязательно | Что означает |
 |---|---|---|---|
-| `id` | `string` (UUID) | да | ключ записи; создаётся фабрикой, при чтении из хранилища восстанавливается, если потерян |
+| `id` | `string` (UUID) | да | id строки `experiments`; создаётся фабрикой, при создании передаётся в базу |
 | `title` | `string` | да, непустой после `trim`, ≤ 200 символов | название опыта |
-| `date` | `string` `'YYYY-MM-DD'` | да, валидная календарная дата | дата опыта (по умолчанию сегодня) |
-| `status` | `'draft' \| 'in_progress' \| 'done'` | да (по умолчанию `draft`) | статус: «Черновик» / «В работе» / «Завершён» |
-| `temperatureC` | `number \| null` | нет | температура, °C (допустимо от −273.15 до 3000) |
-| `durationNote` | `string` | нет | время/длительность как текст («2 ч») |
+| `date` | `string` `'YYYY-MM-DD'` | да, валидная дата | дата опыта (`experiment_date`) |
+| `status` | `'draft' \| 'in_progress' \| 'done'` | да | статус |
+| `temperatureC` | `number \| null` | нет, −273.15…3000 | температура, °C |
+| `durationNote` | `string` | нет | время/длительность текстом |
 | `solvent` | `string` | нет | растворитель |
-| `atmosphere` | `string` | нет | атмосфера и оборудование |
+| `atmosphere` | `string` | нет | атмосфера/оборудование |
 | `observations` | `string` | нет | ход эксперимента |
 | `conclusion` | `string` | нет | вывод |
-| `reagents` | `Reagent[]` | да, от 1 до 10 | реагенты опыта |
-| `product` | `Product \| null` | нет | целевой продукт; `null` — блок не заполнялся |
-| `attachments` | `AttachmentMeta[]` | да (может быть пустым) | файлы эксперимента (фото установки, ТСХ и т. п.) |
-| `createdAt` | `string` ISO-8601 | да | когда запись создана (ставится автоматически) |
-| `updatedAt` | `string` ISO-8601 | да | когда последний раз сохранена; по нему идёт сортировка |
+| `reagents` | `Reagent[]` | да, 1–10 | реагенты; в базе — отдельные строки |
+| `product` | `Product \| null` | нет | целевой продукт; в базе — 0 или 1 строка |
+| `attachments` | `AttachmentMeta[]` | да, может быть пустым | файлы эксперимента |
+| `createdAt` | ISO-8601 | да | ставится базой при создании |
+| `updatedAt` | ISO-8601 | да | обновляется триггером; по нему сортировка |
+
+`userId` в клиентскую модель не входит: владельца определяет сессия, а на сервере — `user_id` и RLS.
 
 ### 2.2. `Reagent` — реагент в таблице
 
-Строка таблицы реагентов. Хранится **внутри** записи массивом, отдельной коллекции нет.
-
 | Поле | Тип | Обязательно | Что означает |
 |---|---|---|---|
-| `id` | `string` | да | идентификатор строки (ключ React, адрес правки) |
-| `formula` | `string` | нет, но ≤ 100 символов | брутто-формула; вводится вручную или подставляется из PubChem |
-| `cas` | `string` | нет | CAS RN; формат: 2–7 цифр, дефис, 2 цифры, дефис, контрольная цифра |
-| `pubchemCid` | `number \| null` | нет | `CID` соединения в PubChem — **основа для картинки структуры** |
-| `mass` | `number \| null` | нет, ≥ 0 | масса в единицах `massUnit` |
-| `massUnit` | `'g' \| 'mg' \| 'kg'` | да (по умолчанию `g`) | единица массы |
+| `id` | UUID | да | id строки `reagents`; стабильный ключ React |
+| `formula` | `string` | нет, ≤ 100 | брутто-формула |
+| `cas` | `string` | нет | CAS RN |
+| `pubchemCid` | `number \| null` | нет | CID для картинки структуры |
+| `mass` | `number \| null` | нет, ≥ 0 | масса в `massUnit` |
+| `massUnit` | `'g' \| 'mg' \| 'kg'` | да | единица массы |
 | `molarMass` | `number \| null` | нет, > 0 | молярная масса, г/моль |
-| `density` | `number \| null` | нет | плотность, г/мл — **поле есть в модели и хранилище, но в интерфейсе не показывается** (см. §9.2) |
-| `volume` | `number \| null` | нет | объём — по той же причине не используется в UI |
-| `volumeUnit` | `'ml' \| 'l'` | да (по умолчанию `ml`) | единица объёма |
-| `concentration` | `number \| null` | нет | концентрация — в UI не показывается |
-| `concentrationUnit` | `'mol/l' \| 'mmol/l'` | да (по умолчанию `mol/l`) | единица концентрации |
-| `equivalents` | `number \| null` | нет, > 0 (шаг 0.01) | эквиваленты, вводит пользователь; по ним определяется лимитирующий |
-| `isBase` | `boolean` | да (по умолчанию `false`) | «опорный» реагент — **поле есть в модели, но UI для него нет** (см. §9.2) |
-| `isCatalyst` | `boolean` | да (по умолчанию `false`) | катализатор: моли считаются, но в стехиометрии не участвует |
+| `density` | `number \| null` | нет | зарезервировано, UI нет |
+| `volume` | `number \| null` | нет | зарезервировано, UI нет |
+| `volumeUnit` | `'ml' \| 'l'` | да | единица объёма |
+| `concentration` | `number \| null` | нет | зарезервировано, UI нет |
+| `concentrationUnit` | `'mol/l' \| 'mmol/l'` | да | единица концентрации |
+| `equivalents` | `number \| null` | нет, > 0 | эквиваленты; по ним определяется лимитирующий |
+| `isBase` | `boolean` | да | зарезервировано, UI нет |
+| `isCatalyst` | `boolean` | да | катализатор исключён из стехиометрии |
 
-### 2.3. `Product` — целевой продукт и выход
+Порядок строк в базе задаёт `position` (0…). При загрузке массив сортируется по нему; при сохранении позиции пересчитываются из порядка в редакторе.
 
-Хранится **одним объектом** внутри записи (`experiment.product`), либо `null`.
+### 2.3. `Product` — целевой продукт
 
 | Поле | Тип | Обязательно | Что означает |
 |---|---|---|---|
-| `formula` | `string` | нет | формула продукта |
-| `cas` | `string` | нет | CAS RN продукта |
-| `pubchemCid` | `number \| null` | нет | основа для структуры продукта |
-| `molarMass` | `number \| null` | нет, > 0 | молярная масса, г/моль; без неё теоретический выход не считается |
-| `actualYield` | `number \| null` | нет, ≥ 0 | практический выход в единицах `actualYieldUnit` |
-| `actualYieldUnit` | `'g' \| 'mg' \| 'kg'` | да (по умолчанию `g`) | единица практического выхода; в интерфейсе выбор «г»/«мг» |
-| `productAttachments` | `AttachmentMeta[]` | да (может быть пустым) | спектры и файлы анализа продукта (ЯМР, ИК, МС) |
+| `formula`, `cas` | `string` | нет | формула и CAS продукта |
+| `pubchemCid` | `number \| null` | нет | CID структуры |
+| `molarMass` | `number \| null` | нет, > 0 | без неё теоретический выход не считается |
+| `actualYield` | `number \| null` | нет, ≥ 0 | практический выход |
+| `actualYieldUnit` | `'g' \| 'mg' \| 'kg'` | да | в UI — г/мг |
+| `productAttachments` | `AttachmentMeta[]` | да | файлы анализа продукта |
+
+В базе продукт — строка `products` с уникальным `experiment_id`. Нет строки — `product = null`.
 
 ### 2.4. `AttachmentMeta` — метаданные вложения
 
-Описывает файл, **но не содержит самого файла**: содержимое лежит в `IndexedDB` под тем же `id`.
-
 | Поле | Тип | Обязательно | Что означает |
 |---|---|---|---|
-| `id` | `string` | да | ключ блоба в `IndexedDB` (`eln-files`) |
-| `name` | `string` | да (при отсутствии подставляется «файл») | исходное имя файла |
-| `mime` | `string` | да (по умолчанию `application/octet-stream`) | MIME-тип |
-| `size` | `number` | да, ≥ 0 | размер в байтах (ограничение 25 МБ) |
-| `addedAt` | `string` ISO-8601 | да | когда файл прикреплён |
+| `id` | UUID | да | id строки `attachments` и часть пути в Storage |
+| `name` | `string` | да | исходное имя файла |
+| `mime` | `string` | да | MIME-тип |
+| `size` | `number` | да, ≤ 26 214 400 | размер в байтах |
+| `addedAt` | ISO-8601 | да | когда прикреплён |
+| `storagePath` | `string \| undefined` | фактически да после загрузки | путь объекта в бакете `attachments` |
+
+Содержимое файла в базе не хранится — только `storage_path`. Скачивание идёт авторизованным запросом Supabase Storage.
 
 ### 2.5. Как сущности связаны
 
-- `Experiment` → `Reagent`: **один-ко-многим**, массив `reagents`. Реагенты не существуют отдельно от записи.
-- `Experiment` → `Product`: **один-к-одному или ни к чему** (`null`). Продукт не существует отдельно от записи.
-- `Experiment` → `AttachmentMeta` (файлы эксперимента): **один-ко-многим**, массив `attachments`.
-- `Product` → `AttachmentMeta` (анализ продукта): **один-ко-многим**, массив `productAttachments`. Это **второй, независимый** список файлов.
-- `AttachmentMeta` → блоб в `IndexedDB`: **ссылка по значению `id`**, без внешнего ключа. Блоб не знает, к какой записи относится; связь держится только на метаданных в записи.
-- Записи между собой **не связаны**: нет ссылок «эксперимент → эксперимент», нет общих справочников веществ. Поэтому одинаковые реагенты в разных опытах — это независимые копии данных.
+- `auth.users` → `experiments`: один-ко-многим по `user_id` (каскадное удаление).
+- `experiments` → `reagents`: один-ко-многим по `experiment_id` (каскад).
+- `experiments` → `products`: один-к-одному или ни к чему (`experiment_id` уникален).
+- `experiments` → `attachments`: один-ко-многим (`scope = 'experiment'`, `product_id = null`).
+- `products` → `attachments`: один-ко-многим (`scope = 'product'`, `product_id` заполнен).
+- Записи между собой не связаны: нет ссылок «эксперимент → эксперимент» и общих справочников веществ.
 
-**Следствие для файлов:** одна и та же запись ссылается на файлы из двух разных мест. При удалении записи удаляются блобы обоих списков; при дублировании записи оба списка копируются под новыми `id`.
+В каждой дочерней таблице есть `user_id`, а внешние ключи составные: `(experiment_id, user_id) → experiments(id, user_id)`. Поэтому даже при ошибке в коде нельзя привязать свой реагент или файл к чужому эксперименту.
 
 ---
 
-## 3. Схема 1. Какие данные хранятся и как они связаны
+## 3. Схема базы данных
 
 ```mermaid
 erDiagram
-    EXPERIMENT ||--o{ REAGENT : "reagents[] — до 10 строк"
-    EXPERIMENT ||--o| PRODUCT : "product — 0 или 1"
-    EXPERIMENT ||--o{ ATTACHMENT_META : "attachments[] — файлы эксперимента"
-    PRODUCT ||--o{ ATTACHMENT_META : "productAttachments[] — анализ продукта"
-    ATTACHMENT_META ||--|| BLOB : "id → содержимое файла"
+    AUTH_USERS ||--o{ EXPERIMENTS : "user_id"
+    EXPERIMENTS ||--o{ REAGENTS : "experiment_id"
+    EXPERIMENTS ||--o| PRODUCTS : "experiment_id (unique)"
+    EXPERIMENTS ||--o{ ATTACHMENTS : "scope = experiment"
+    PRODUCTS ||--o{ ATTACHMENTS : "scope = product"
 
-    EXPERIMENT {
-        string id PK
-        string title "обязательно, trim, ≤200"
-        string date "обязательно, YYYY-MM-DD"
-        string status "draft / in_progress / done"
-        float temperatureC "nullable"
-        string durationNote
-        string solvent
-        string atmosphere
-        string observations
-        string conclusion
-        datetime createdAt
-        datetime updatedAt
+    EXPERIMENTS {
+        uuid id PK
+        uuid user_id FK
+        text title
+        date experiment_date
+        text status "draft / in_progress / done"
+        numeric temperature_c
+        text duration_note
+        text solvent
+        text atmosphere
+        text observations
+        text conclusion
+        timestamptz created_at
+        timestamptz updated_at
     }
 
-    REAGENT {
-        string id PK
-        string formula
-        string cas "2–7 цифр, 2 цифры, 1"
-        int pubchemCid "nullable, основа картинки"
-        float mass "nullable, ≥0"
-        string massUnit "g / mg / kg"
-        float molarMass "nullable, >0"
-        float equivalents "nullable, >0"
-        boolean isCatalyst "исключён из стехиометрии"
-        boolean isBase "в модели есть, UI нет"
+    REAGENTS {
+        uuid id PK
+        uuid user_id FK
+        uuid experiment_id FK
+        integer position
+        text formula
+        text cas
+        integer pubchem_cid
+        numeric mass
+        text mass_unit
+        numeric molar_mass
+        numeric equivalents
+        boolean is_base
+        boolean is_catalyst
     }
 
-    PRODUCT {
-        string formula
-        string cas
-        int pubchemCid "nullable"
-        float molarMass "nullable, >0"
-        float actualYield "nullable, ≥0"
-        string actualYieldUnit "g / mg / kg"
+    PRODUCTS {
+        uuid id PK
+        uuid user_id FK
+        uuid experiment_id FK "unique"
+        numeric molar_mass
+        numeric actual_yield
+        text actual_yield_unit
     }
 
-    ATTACHMENT_META {
-        string id PK "ключ блоба"
-        string name
-        string mime
-        int size "≤ 25 МБ"
-        datetime addedAt
-    }
-
-    BLOB {
-        string id PK "тот же id, что у метаданных"
-        binary content "Blob в IndexedDB"
+    ATTACHMENTS {
+        uuid id PK
+        uuid user_id FK
+        uuid experiment_id FK
+        uuid product_id FK
+        text scope "experiment / product"
+        text name
+        text mime
+        bigint size_bytes
+        text storage_path
+        timestamptz added_at
     }
 ```
 
-Где именно это лежит:
+Схема и ограничения — в [`supabase/01_schema.sql`](./supabase/01_schema.sql), политики — в [`supabase/02_rls.sql`](./supabase/02_rls.sql), бакет — в [`supabase/03_storage.sql`](./supabase/03_storage.sql).
 
-```mermaid
-flowchart LR
-    subgraph Browser["Браузер пользователя"]
-        LS["localStorage"]
-        IDB["IndexedDB: eln-files<br/>store files, ключи = id"]
-        K1["eln.v1.experiments<br/>{version, experiments[]}"]
-        K2["eln.v1.session<br/>{ user, email, method, isAuth }"]
-        K3["eln.v1.theme<br/>light / dark"]
-        LS --- K1
-        LS --- K2
-        LS --- K3
-    end
+### 3.1. Ограничения, которые дублируют валидацию
 
-    K1 -->|"метаданные: id, name, size…"| IDB
-    IDB -->|"id из метаданных"| K1
+| Правило | Где закреплено |
+|---|---|
+| Название не пустое и ≤ 200 символов | `experiments_title_check` |
+| Статус только `draft` / `in_progress` / `done` | `experiments_status_check` |
+| Температура −273.15…3000 °C | `experiments_temperature_check` |
+| `mass ≥ 0`, `molarMass > 0`, `equivalents > 0` | `reagents_*_check` |
+| Формула ≤ 100 символов | `reagents_formula_length_check` |
+| Файл ≤ 25 МБ | `attachments_size_check` |
+| Владелец дочерней строки = владелец эксперимента | составные внешние ключи |
+| Строки видны и меняются только свои | 16 политик RLS |
 
-    subgraph Net["Внешняя сеть"]
-        PC["PubChem PUG REST / PUG View<br/>через прокси Vite"]
-    end
-    K1 -.->|"только CID"| PC
-    PC -.->|"формула, M, PNG, GHS"| K1
+Ограничение «не больше 10 реагентов» остаётся в приложении: пользователь должен видеть это сообщение в интерфейсе, а не ошибку Postgres.
+
+### 3.2. RLS и Storage
+
+- На всех четырёх таблицах включён Row Level Security.
+- У роли `authenticated` есть `select/insert/update/delete`; у `anon` прав нет.
+- Политики сравнивают `user_id` с `auth.uid()` отдельно для каждого действия.
+- Бакет `attachments` **приватный**, лимит 25 МБ; политики Storage разрешают работу только с объектами, первый сегмент пути которых равен `auth.uid()`.
+- Публичный ключ (`publishable`/`anon`) находится в бандле — это нормально; данные защищают RLS-политики, а не секретность ключа.
+
+---
+
+## 4. Подключение Supabase
+
+[`src/supabase.ts`](./src/supabase.ts) читает переменные Vite:
+
+```dotenv
+VITE_SUPABASE_URL=https://<project>.supabase.co
+VITE_SUPABASE_ANON_KEY=<publishable key>
 ```
 
----
+Клиент создаётся лениво через `getSupabase()`. Настройки Auth: `persistSession: true`, `autoRefreshToken: true`, `detectSessionInUrl: false`. Если переменные не заполнены, `App` показывает экран с инструкцией, а не белый экран.
 
-## 4. Обязательные значения
-
-«Обязательно» здесь означает: без этого запись не сохранится (кнопка «Сохранить» вернёт ошибки) или данные нельзя корректно прочитать.
-
-**Обязательно при сохранении** (правила в [`src/validation.ts`](./src/validation.ts)):
-
-1. `title` — непустое после `trim`, не длиннее 200 символов. Ошибка: «Укажите название эксперимента».
-2. `date` — заполнена и является реальной датой в формате `ГГГГ-ММ-ДД`. Ошибка: «Дата должна быть в формате ГГГГ-ММ-ДД».
-3. `reagents` — минимум один реагент и не больше 10; формула реагента — не длиннее 100 символов. Ошибки: «Добавьте хотя бы один реагент» / «Не больше 10 реагентов в одной записи».
-4. Числовые поля, если заполнены, должны быть конечными числами в допустимых границах:
-   - `mass` ≥ 0, `molarMass` > 0, `equivalents` > 0 (у реагента);
-   - `molarMass` > 0, `actualYield` ≥ 0 (у продукта);
-   - `temperatureC` от −273.15 до 3000 °C.
-5. Выход не может превышать 100 %: если расчёт даёт больше, появляется ошибка `yield`, и сохранение блокируется.
-
-**Обязательно по модели, но подставляется автоматически** (пользователь не вводит): `id`, `status`, `createdAt`, `updatedAt`, единицы измерения, массивы `reagents`/`attachments`.
-
-**Необязательно:** `product` (может быть `null`), все текстовые поля кроме названия, `cas`, `pubchemCid`, `equivalents`, `mass`, `molarMass`, вложения.
-
-Отдельно: при чтении из хранилища все поля проходят нормализацию ([`src/storage.ts`](./src/storage.ts)). Если старые данные неполные или испорчены, подставляются безопасные значения по умолчанию (например, неизвестная единица массы → `g`, отсутствующий `id` реагента → новый), а запись с невалидной структурой (`нет id/title/date`) отбрасывается. Поэтому «обязательные» поля защищены и на входе, и на выходе.
+Публичный ключ попадает в JS-бандл. Секретный ключ (`sb_secret_...` / `service_role`) в браузер не кладётся: он обходит RLS.
 
 ---
 
-## 5. Где и в каком виде хранятся данные
+## 5. Слой доступа к данным
 
-Данные хранятся **только в браузере**. Никакого сервера, аккаунтов и синхронизации нет: на другой машине или в другом браузере журнал будет пустым.
+### 5.1. Чтение списка
 
-### 5.1. Записи — `localStorage`
+`loadExperiments(userId)` делает один вложенный запрос:
 
-- Ключ: **`eln.v1.experiments`** (константа `STORAGE_KEY` в [`src/storage.ts`](./src/storage.ts)).
-- Значение: одна строка JSON вида `{ version: 1, experiments: Experiment[] }`. Все записи лежат одним массивом: отдельного ключа на эксперимент нет.
-- Запись целиком перезаписывается при каждом сохранении (`JSON.stringify` всего массива).
-- `version: 1` — зарезервировано под будущие миграции формата; сейчас не проверяется.
-- Ограничение размера: типичный лимит `localStorage` — около 5 МБ на весь домен, поэтому большие файлы туда не кладут (они в `IndexedDB`).
-- Ошибки: недоступное хранилище или переполнение → возвращается текст ошибки, он показывается баннером; журнал при этом остаётся работоспособным.
-
-### 5.2. Файлы — `IndexedDB`
-
-- База: **`eln-files`**, версия 1, объектное хранилище **`files`**.
-- Ключ хранилища — **внешний**, задаётся при записи: `store.put(blob, id)`; `keyPath` не задан, поэтому значение — чистый `Blob`, без обёртки `{ id, blob }`.
-- `id` блоба — это `AttachmentMeta.id` из записи в `localStorage`.
-- Лимит одного файла: **25 МБ** (`MAX_ATTACHMENT_BYTES`); проверяется до записи, при превышении файл не добавляется.
-- Метаданные и содержимое сохраняются **по отдельности**: `putFile()` кладёт блоб сразу, а метаданные попадают в запись только после нажатия «Сохранить». Если пользователь прикрепил файл и не сохранил запись, после перезагрузки такой блоб станет «сиротой» и будет удалён сборкой мусора.
-- Сборка мусора: при старте приложение собирает `id` всех вложений из всех записей и удаляет из `IndexedDB` всё остальное (`pruneFiles`).
-- Удаление записи удаляет блобы обоих списков; дублирование — копирует.
-
-### 5.3. Прочие ключи `localStorage`
-
-| Ключ | Что хранит | Модуль |
-|---|---|---|
-| `eln.v1.session` | сессия входа: `{ user, email, method, isAuth, loggedInAt }` | [`src/auth.ts`](./src/auth.ts) |
-| `eln.v1.user` | старый ключ (только имя); читается как fallback, при выходе удаляется | [`src/auth.ts`](./src/auth.ts) |
-| `eln.v1.theme` | `light` или `dark` | [`src/theme.ts`](./src/theme.ts) |
-
-Тема применяется классом `dark` на `<html>`; если ключа нет, берётся системная настройка `prefers-color-scheme`.
-
-### 5.4. Что **не** хранится
-
-- **Картинки структур.** Сохраняется только `pubchemCid`; PNG каждый раз запрашивается заново (с кэшем браузера).
-- **Данные GHS.** Пиктограммы и H-фразы перезапрашиваются при новом поиске по CAS.
-- **Расчётные величины:** `n`, теоретический выход, выход в процентах, «лимитирующий» — всегда вычисляются.
-- **Файлы внутри JSON:** в записи только метаданные.
-
----
-
-## 6. Пример реального JSON одного сохранённого эксперимента
-
-Ниже — то, что лежит в `localStorage` под ключом `eln.v1.experiments` после сохранения опыта «Синтез аспирина». Объект построен настоящими функциями проекта (`createExperiment`, `createReagent`, `createProduct`), поэтому набор и порядок полей совпадают с реальными.
-
-```json
-{
-  "version": 1,
-  "experiments": [
-    {
-      "id": "7f3c1a9e-2b64-4d0f-9c1e-5a8b7d6e4f21",
-      "title": "Синтез аспирина (ацетилсалициловая кислота)",
-      "date": "2026-11-12",
-      "status": "done",
-      "temperatureC": 70,
-      "durationNote": "20 мин при 70 °C, затем охлаждение",
-      "solvent": "уксусный ангидрид (избыток)",
-      "atmosphere": "Ar, колба 100 мл",
-      "observations": "Смесь нагрели до 70 °C, выдержали 20 мин. При охлаждении выпал белый кристаллический осадок, промыли холодной водой.",
-      "conclusion": "Получили 7.50 г белых кристаллов, Tпл 133 °C.",
-      "reagents": [
-        {
-          "id": "r-salicylic",
-          "formula": "C7H6O3",
-          "cas": "69-72-7",
-          "pubchemCid": 338,
-          "mass": 6.906,
-          "massUnit": "g",
-          "molarMass": 138.12,
-          "density": null,
-          "volume": null,
-          "volumeUnit": "ml",
-          "concentration": null,
-          "concentrationUnit": "mol/l",
-          "equivalents": 1,
-          "isBase": false,
-          "isCatalyst": false
-        },
-        {
-          "id": "r-anhydride",
-          "formula": "C4H6O3",
-          "cas": "108-24-7",
-          "pubchemCid": 7918,
-          "mass": 5.36,
-          "massUnit": "g",
-          "molarMass": 102.09,
-          "density": null,
-          "volume": null,
-          "volumeUnit": "ml",
-          "concentration": null,
-          "concentrationUnit": "mol/l",
-          "equivalents": 1.05,
-          "isBase": false,
-          "isCatalyst": false
-        },
-        {
-          "id": "r-h2so4",
-          "formula": "H2SO4",
-          "cas": "7664-93-9",
-          "pubchemCid": 1118,
-          "mass": 0.05,
-          "massUnit": "g",
-          "molarMass": 98.08,
-          "density": null,
-          "volume": null,
-          "volumeUnit": "ml",
-          "concentration": null,
-          "concentrationUnit": "mol/l",
-          "equivalents": 0.05,
-          "isBase": false,
-          "isCatalyst": true
-        }
-      ],
-      "product": {
-        "formula": "C9H8O4",
-        "cas": "50-78-2",
-        "pubchemCid": 2244,
-        "molarMass": 180.16,
-        "actualYield": 7.5,
-        "actualYieldUnit": "g",
-        "productAttachments": [
-          {
-            "id": "a-1-nmr",
-            "name": "aspirin-1H-NMR.pdf",
-            "mime": "application/pdf",
-            "size": 184320,
-            "addedAt": "2026-11-12T14:22:05.000Z"
-          }
-        ]
-      },
-      "attachments": [
-        {
-          "id": "a-2-photo",
-          "name": "setup.jpg",
-          "mime": "image/jpeg",
-          "size": 524288,
-          "addedAt": "2026-11-12T12:05:41.000Z"
-        }
-      ],
-      "createdAt": "2026-11-12T11:58:03.112Z",
-      "updatedAt": "2026-11-12T14:31:47.905Z"
-    }
-  ]
-}
+```ts
+supabase
+  .from('experiments')
+  .select(`
+    id, title, experiment_date, status, temperature_c, duration_note, solvent,
+    atmosphere, observations, conclusion, created_at, updated_at,
+    reagents (id, position, formula, cas, pubchem_cid, mass, mass_unit, molar_mass,
+              density, volume, volume_unit, concentration, concentration_unit,
+              equivalents, is_base, is_catalyst),
+    products (id, formula, cas, pubchem_cid, molar_mass, actual_yield, actual_yield_unit),
+    attachments (id, product_id, scope, name, mime, size_bytes, storage_path, added_at)
+  `)
+  .eq('user_id', userId)
+  .order('updated_at', { ascending: false });
 ```
 
-Что здесь важно понять:
+Почему так:
 
-- **Обёртка.** `version` — версия формата, `experiments` — массив всех записей. Внутри — один объект = один опыт.
-- **`id`** — UUID, создаётся в [`src/factory.ts`](./src/factory.ts) (`crypto.randomUUID()`). По нему находится запись при выборе в списке и при сохранении (`upsert`).
-- **`title`, `date`, `status`** — то, что пользователь видит в шапке и в карточке списка. `status: "done"` даёт бейдж «Завершён» и попадание в график выходов.
-- **`temperatureC`, `durationNote`, `solvent`, `atmosphere`** — блок «Условия». Текст хранится как есть, без разбора.
-- **`observations`, `conclusion`** — многострочные тексты «Ход эксперимента» и «Вывод». По ним тоже работает поиск.
-- **`reagents[]`** — таблица реагентов. Каждый объект — одна строка:
-  - `mass` = `6.906` и `massUnit` = `"g"` — введённая масса; моли **не хранятся**, они считаются как `6.906 / 138.12 = 0.05000`.
-  - `molarMass` = `138.12` — подставлена из PubChem по CAS `69-72-7` либо посчитана офлайн по формуле.
-  - `equivalents` = `1`, `1.05`, `0.05` — введённые эквиваленты. По правилу PRD §9 лимитирующий — с **наименьшим** эквивалентом среди не-катализаторов, то есть салициловая кислота.
-  - `isCatalyst: true` у серной кислоты — она исключена из стехиометрии, хотя её эквивалент (0.05) самый маленький.
-  - `pubchemCid` = `338` / `7918` / `1118` — по ним строится URL картинки структуры. Сама картинка не хранится.
-  - `density`, `volume`, `concentration` = `null` — поля модели, которых нет в интерфейсе.
-- **`product`** — блок «Результаты и выход»:
-  - `molarMass: 180.16` — без неё теоретический выход не посчитать;
-  - `actualYield: 7.5` в `actualYieldUnit: "g"` — практический выход;
-  - `productAttachments` — отдельный список файлов анализа продукта.
-- **`attachments`** — второй, независимый список файлов (фото установки). Оба списка ссылаются на блобы в `IndexedDB` по `id` (`a-1-nmr`, `a-2-photo`).
-- **`createdAt` / `updatedAt`** — ISO-время; `updatedAt` обновляется при каждом сохранении и определяет порядок в списке и на дашборде.
+- **`eq('user_id', userId)`** — явный фильтр «только свои»; RLS повторяет ту же проверку на сервере.
+- **Вложенный select** — вместо нескольких запросов и ручной сборки; PostgREST возвращает реагенты, продукт и вложения вместе с экспериментом.
+- **Сортировка реагентов и файлов — на клиенте.** `mapExperimentRow` сортирует реагенты по `position`, а вложения — по `added_at`. Это не зависит от того, в каком порядке PostgREST вернул вложенные строки, и не требует `order` с `referencedTable`.
+- **Явный список колонок** — не тянем лишнее и не ломаемся от новых служебных полей.
 
-**Что в этом JSON отсутствует, но видно на экране** (потому что считается на лету):
+`mapExperimentRow` превращает строку в `Experiment`, `mapAttachmentRow` — в `AttachmentMeta` (включая `storagePath`), `mapReagentRow` — в `Reagent`. Связь `products` может прийти объектом (1:1) или массивом — поддерживаются оба варианта. Числа из PostgREST могут прийти строкой (`numeric`), поэтому используется общий `numberOrNull`. После маппинга вызывается `normalizeExperiment`: недостающие поля получают безопасные значения.
 
-- `n` для каждого реагента: `C7H6O3` → `0.0500` моль, `C4H6O3` → `0.0525` моль, `H2SO4` → `0.0005098` моль;
-- лимитирующий реагент — `C7H6O3` (эквивалент `1.00`);
-- теоретический выход: `0.0500 × 180.16 = 9.008` г;
-- выход, %: `7.5 / 9.008 × 100 = 83.3 %`.
+### 5.2. Создание эксперимента
 
-Это и есть принцип «храним введённое, считаем производное»: если изменить `actualYield` на `6.0`, процент пересчитается сам, а в JSON поменяется одно число.
+Порядок важен из-за внешних ключей:
+
+1. `insert` в `experiments` с `id` из фабрики (UUID) и `.select('id, created_at, updated_at')`.
+2. `insert` реагентов с `experiment_id`, `position` и их UUID.
+3. `insert` продукта (если задан) с `.select('id')` — id нужен для файлов анализа.
+4. `insert` вложений — только для копии, у которой файлы уже загружены/скопированы.
+
+Если шаг 2–4 падает, родитель удаляется — каскад убирает уже вставленные дочерние строки. Это компенсация: клиентский Supabase-js не даёт одной транзакции на несколько запросов.
+
+### 5.3. Обновление эксперимента
+
+1. `update` полей `experiments` по `id` + `user_id`; `.select('updated_at')` возвращает метку, поставленную триггером.
+2. `upsert` реагентов по `id` (сохраняет `created_at` строк) с новыми `position`.
+3. Удаление реагентов, которых больше нет: `delete ... not in (id…)`; если реагентов не осталось — удаляются все строки эксперимента.
+4. `upsert` продукта по `experiment_id` или `delete`, если `product = null`.
+5. Вложения не пересохраняются: они добавляются/удаляются отдельными операциями и уже лежат в `attachments`.
+
+Если дочерний шаг падает после обновления родителя, приложение показывает ошибку и оставляет метку «не сохранено»; повторное сохранение идемпотентно (upsert + удаление лишних). Полной транзакционности между запросами нет — это ограничение клиентского слоя.
+
+### 5.4. Удаление
+
+`deleteExperiment`:
+
+1. читает `storage_path` всех вложений эксперимента;
+2. удаляет строку `experiments` — каскад убирает реагенты, продукт и `attachments`;
+3. удаляет объекты из Storage (ошибки удаления объектов не мешают удалить запись).
+
+### 5.5. Ошибки
+
+`mapDataError` переводит ответы PostgREST в понятные тексты:
+
+| Ситуация | Сообщение |
+|---|---|
+| `Failed to fetch` / network | «Нет связи с сервером Supabase…» |
+| `permission denied` / RLS / 42501 | «Нет доступа к данным. Войдите заново» |
+| `23502`, `23514`, `22P02` | «Данные не прошли проверку…» |
+| `23503` (FK) | «Связанная запись не найдена…» |
+| `23505` (unique) | «Такая запись уже существует» |
+| истёкший JWT | «Сессия истекла. Войдите заново» |
 
 ---
 
-## 7. Схема 2. Что происходит от нажатия «Сохранить» до записи данных
+## 6. Файлы
+
+### 6.1. Путь и загрузка
+
+Путь объекта: **`<user_id>/<experiment_id>/<attachment_id>`**. Первый сегмент проверяет политика Storage; второй и третий обеспечивают уникальность (в `attachments.storage_path` стоит `UNIQUE`).
+
+`uploadAttachment`:
+
+1. проверяет `file.size ≤ 25 МБ`;
+2. загружает объект в бакет `attachments` (`contentType`, `upsert: false`);
+3. вставляет строку в `attachments` с `experiment_id` / `product_id`, `scope`, именем, MIME, размером и `storage_path`;
+4. если вставка не удалась — удаляет уже загруженный объект (компенсация);
+5. возвращает `AttachmentMeta` с `storagePath`.
+
+### 6.2. Ограничение: только после первого сохранения
+
+`attachments.experiment_id` — `not null` с внешним ключом. У ещё не созданного эксперимента нет строки в `experiments`, поэтому прикрепить файл нельзя. В редакторе кнопка «Прикрепить файл» заблокирована, пока запись не сохранена; подсказка объясняет почему.
+
+Для файла анализа продукта перед вставкой вызывается `ensureProduct`: `upsert` строки `products` по `experiment_id`. Иначе внешний ключ `(product_id, experiment_id)` не даст вставить вложение.
+
+### 6.3. Скачивание и удаление
+
+- **Скачивание** — `storage.download(path)` авторизованным запросом; полученный `Blob` отдаётся браузеру через `URL.createObjectURL` с исходным именем.
+- **Удаление файла** — сначала объект из Storage, затем строка `attachments`; ошибки показываются в блоке вложений.
+- **Удаление записи** — объекты удаляются после каскадного удаления строк (см. §5.4).
+
+### 6.4. Дублирование
+
+Для сохранённой записи:
+
+1. `duplicateExperiment` создаёт копию с новыми id и без `storagePath`;
+2. `copyAttachmentFile` копирует каждый объект через `storage.copy` (резервный путь — download + upload);
+3. `createExperiment` вставляет копию, её реагенты, продукт и строки `attachments` с новыми путями.
+
+Если какой-то файл скопировать не удалось, копия записи всё равно создаётся, но файл в неё не попадает; пользователь видит предупреждение. Для несохранённого черновика копия создаётся локально и уходит в базу по «Сохранить»; файлов у такого черновика ещё нет.
+
+---
+
+## 7. Авторизация
+
+### 7.1. Вход
+
+Экран [`LoginScreen.tsx`](./src/components/LoginScreen.tsx) содержит только почту и пароль. Он вызывает `signIn(email, password)`:
+
+```ts
+supabase.auth.signInWithPassword({ email, password });
+```
+
+`signIn` возвращает `{ session, error }`. `Session` приложения — `{ userId, email, name }`; `toSession` берёт `user.id`, `user.email` и имя из `user_metadata` (или email). Ошибки переводятся в русский текст: неверные данные, неподтверждённая почта, rate limit, отсутствие сети.
+
+### 7.2. Восстановление сессии
+
+При старте `App`:
+
+1. проверяет `isSupabaseConfigured()`;
+2. подписывается на `onAuthChange` (`onAuthStateChange`);
+3. вызывает `getCurrentSession()` (`getSession`);
+4. после этого показывает экран входа или журнал.
+
+Supabase-js сам хранит сессию и обновляет токен (`persistSession: true`, `autoRefreshToken: true`), поэтому после F5 вход сохраняется. Своих ключей `eln.v1.session` / `eln.v1.user` приложение не пишет; старые mock-ключи удаляются при старте.
+
+### 7.3. Выход
+
+`signOut()` вызывает `supabase.auth.signOut()`. Подписка `onAuthChange` получает `SIGNED_OUT`, очищает `session`, `experiments`, `draft`, `dirty` и `errors`. Перед выходом при несохранённых правках спрашивается подтверждение.
+
+### 7.4. Авторизация данных
+
+Аутентификацию обеспечивает Supabase Auth, авторизацию — RLS:
+
+- каждая строка четырёх таблиц принадлежит `user_id`;
+- политики разрешают только `user_id = auth.uid()`;
+- вложенные таблицы дополнительно защищены составными внешними ключами;
+- Storage-политики разрешают только свою «папку»;
+- `service_role` в браузере не используется.
+
+Клиент не является доверенной границей: даже если в коде убрать фильтр `eq('user_id')`, база не отдаст чужие строки.
+
+---
+
+## 8. Последовательности
+
+### 8.1. Сохранение нового эксперимента
 
 ```mermaid
 sequenceDiagram
@@ -430,245 +423,106 @@ sequenceDiagram
     participant A as App.tsx
     participant V as validation.ts
     participant ST as storage.ts
-    participant LS as localStorage
-    participant UI as Список и обзор
+    participant DB as Supabase PostgreSQL
 
-    U->>E: клик «Сохранить»
-    E->>A: onSave() (форма, submit)
-    A->>A: draft есть? иначе выход
+    U->>E: «Сохранить»
+    E->>A: onSave()
     A->>V: validateExperiment(draft)
-    V->>V: title, date, реагенты, числа, выход ≤ 100 %
-    V-->>A: errors (объект полей)
-
+    V-->>A: errors
     alt есть ошибки
-        A->>E: setErrors(errors)
-        E-->>U: красные рамки и сообщения, данные не записаны
+        A->>E: setErrors
+        E-->>U: красные поля, записи нет
     else ошибок нет
-        A->>A: saved = draft с trim(title) и updatedAt = now
-        A->>A: next = upsert(experiments, saved)
-        A->>ST: saveExperiments(localStorage, next)
-        ST->>ST: payload = version 1 и массив experiments
-        ST->>LS: setItem('eln.v1.experiments', JSON.stringify(payload))
-        alt запись успешна
-            LS-->>ST: ok
-            ST-->>A: null (ошибки нет)
-            A->>A: setExperiments(next), setDraft(saved), setDirty(false)
-            A->>UI: перерисовка: карточка в списке, бейдж, метка «не сохранено» исчезла
-            Note over LS: файлы (если прикрепляли) уже лежат<br/>в IndexedDB под своими id
-        else квота/недоступно
-            LS-->>ST: исключение
-            ST-->>A: текст ошибки
-            A->>A: setStorageError(текст) — баннер в шапке
+        A->>ST: createExperiment(userId, draft)
+        ST->>DB: insert experiments ... select id
+        DB-->>ST: id, created_at, updated_at
+        ST->>DB: insert reagents (position 0…)
+        ST->>DB: insert products (если задан)
+        ST->>DB: insert attachments (только у копии)
+        alt дочерняя вставка упала
+            ST->>DB: delete experiment (каскад)
+            ST-->>A: error
+            A-->>U: баннер, черновик цел
+        else всё хорошо
+            ST-->>A: сохранённый Experiment
+            A->>A: upsert в списке, setDraft, dirty = false
+            A-->>U: карточка в списке, метка «не сохранено» исчезла
         end
     end
 ```
 
-Ключевые точки этого пути:
+### 8.2. Прикрепление файла
 
-1. **Кнопка «Сохранить»** — это `type="submit"` внутри формы редактора; кнопка заблокирована, если выход больше 100 % ([`src/components/ExperimentEditor.tsx`](./src/components/ExperimentEditor.tsx)).
-2. **Валидация** ([`src/validation.ts`](./src/validation.ts)) возвращает объект ошибок по путям полей. Если он не пуст — сохранения не происходит вообще, `localStorage` не трогается.
-3. **Нормализация названия и времени**: `title.trim()`, `updatedAt = new Date().toISOString()`.
-4. **`upsert`** ([`src/App.tsx`](./src/App.tsx)) заменяет запись с тем же `id` или добавляет новую в конец массива.
-5. **Запись** ([`src/storage.ts`](./src/storage.ts)) — один `setItem` со всем массивом; ошибки квоты превращаются в понятный текст.
-6. **Файлы** в этом пути не участвуют: они попали в `IndexedDB` в момент прикрепления (`putFile`), а при сохранении фиксируются только их метаданные в JSON.
+```mermaid
+sequenceDiagram
+    actor U as Пользователь
+    participant AT as Attachments.tsx
+    participant A as App.tsx
+    participant F as files.ts
+    participant SG as Supabase Storage
+    participant DB as Supabase PostgreSQL
 
-Путь выделенного действия «прикрепить файл» для контраста:
-
-1. `Attachments` читает `File`, проверяет `size ≤ 25 МБ`.
-2. Собирает `AttachmentMeta` с новым `id` и вызывает `onAdd(meta, blob)`.
-3. `App.addAttachment` → `putFile(meta.id, blob)` пишет блоб в `IndexedDB`.
-4. Метаданные добавляются в `draft` и помечают запись как изменённую (`dirty`).
-5. Только после «Сохранить» метаданные уходят в `localStorage`; до этого блоб никем не «подтверждён» и при перезагрузке будет удалён сборкой мусора.
-
----
-
-## 8. Ограничения текущей реализации
-
-- **Один пользователь, одна машина, один браузер.** Нет сервера, аккаунтов, синхронизации, совместной работы. Данные не покидают браузер и пропадут при очистке данных сайта.
-- **Вход — демонстрационный (mock), три сценария.** «Почта и пароль» (проверяется только заполненность полей), «Код из письма» (любой код из 4 цифр), «Внешний аккаунт» (сразу вход под `user@gmail.com`). Личность не подтверждается, письма не отправляются, OAuth не вызывается, срок жизни сессии не ограничен. Это прототип формы и переходов, а **не защита данных**: кто угодно с доступом к браузеру видит все записи. Подробнее — §11.
-- **Размер:** `localStorage` ограничен примерно 5 МБ на домен. Много записей с длинными текстами может упереться в квоту — тогда появится баннер и запись не сохранится.
-- **Файлы:** до 25 МБ на файл; суммарный объём ограничен квотой браузера. `IndexedDB` может быть недоступен (приватный режим, настройки) — тогда прикрепление не работает, а остальное приложение продолжает работать.
-- **Данные не мигрируют между браузерами.** Экспорта, импорта и резервных копий нет. Перенос журнала возможен только вручную (копирование JSON из `localStorage` и блобов из `IndexedDB`).
-- **Структуры только показываются** для соединений, найденных в PubChem. Рисования, правки и загрузки структур из файлов нет.
-- **Уравнение реакции приложение не угадывает.** Стехиометрия принимается 1:1 (лимитирующий → продукт), коэффициенты не учитываются.
-- **Зависимость от PubChem.** Без сети пропадают структуры и GHS, формулу и молярную массу приходится вводить вручную (офлайн-расчёт по формуле помогает, но только для корректных формул).
-- **Лимиты полей:** до 10 реагентов на запись, название ≤ 200 символов, формула ≤ 100 символов.
-- **Тестов нет на уровне браузера (E2E).** Vitest покрывает чистые модули и часть рендера; реальные клики, `IndexedDB` и `localStorage` в живом браузере автоматически не проверяются.
-
----
-
-## 9. Соответствие PRD и реализации
-
-15.11.2026 PRD синхронизирован с кодом: всё, что было реализовано сверх документа, теперь в нём описано, а обещания, которые не дошли до кода, перенесены в §5 PRD как «не входит в v1». Этот раздел фиксирует, что именно изменилось и что осталось расходиться.
-
-### 9.1. Что добавлено в PRD (было в коде, не было в требованиях)
-
-| Возможность | Куда вошла в PRD |
-|---|---|
-| Дашборд с пагинацией и статистикой (Recharts) | §3.3, §4.2, §13.12 |
-| Тёмная тема с сохранением выбора | §3.5, §4.2, §6, §13.15 |
-| Дублирование записи с копированием файлов | §2.8, §4.2, §13.13 |
-| Перетаскивание реагентов (dnd-kit) | §3.4, §4.2, §13.14 |
-| Подстрочные индексы в формулах | §3.4, §4.2, §13.14 |
-| Офлайн-расчёт молярной массы по формуле | §4.2, §12, §15 |
-| Дополнительные проверки валидации (температура, длина названия и формулы, обязательный реагент) | §12 |
-| Три mock-сценария входа и сессия | §3.1, §6 |
-| Модальное окно структуры со ссылкой в PubChem | §3.4, §4.3, §13.16 |
-
-### 9.2. Что вынесено из PRD как нереализованное
-
-| Пункт PRD | Фактическое поведение |
-|---|---|
-| «Опорный» реагент: radio, эквивалент `1.00`, кнопка «подставить `n_i / n_опорного`» | UI отсутствует; поле `isBase` осталось в модели и хранилище |
-| Плотность, объём, концентрация под «Показать все поля» | UI отсутствует; поля модели хранятся, но не редактируются |
-| «файлов: N» и метки «lim» / «cat.» в карточке списка | В карточке только «реагентов: N»; метки есть в таблице реагентов |
-| `navigator.storage.estimate()` для индикатора места | Индикатора нет; о нехватке места сообщает ошибка записи |
-| Ограничение частоты запросов к PubChem (5 раз/с) | Ограничения нет; защита только от повторного клика по строке |
-| Глобальный баннер при недоступном `IndexedDB` | Сообщение внутри блока вложений |
-
-### 9.3. Что осталось расходиться (мелочи)
-
-- **Единицы практического выхода:** в модели `g` / `mg` / `kg`, в интерфейсе продукта — только «г» и «мг». PRD §8 описывает модель, §3.4 — интерфейс.
-- **Сортировка списка:** только по `updatedAt` (новые сверху), сменить порядок нельзя.
-- **Размер миниатюры:** PRD после синхронизации говорит 64×64 (факт), `DESIGN.md` — 72×72. Расхождение только с дизайн-документом.
-- **Флаг `isBase`** и поля `density` / `volume` / `concentration` остаются в модели как зарезервированные: они читаются и сохраняются нормализацией, но не используются в расчётах.
-
-Актуальная точка истины по устройству — этот документ; по требованиям — [`PRD.md`](./PRD.md). При следующем изменении поведения сначала правится PRD (см. [`AGENTS.md`](./AGENTS.md)).
-
----
-
-## 10. Планы на будущее: сервер, PostgreSQL и настоящий вход
-
-Сейчас граница «данные» проходит по [`src/storage.ts`](./src/storage.ts) (`localStorage`) и [`src/files.ts`](./src/files.ts) (`IndexedDB`), а граница «пользователь» — по [`src/auth.ts`](./src/auth.ts) (mock). Это удачная точка расширения: расчёты, валидация, компоненты и типы от источника данных почти не зависят. Ниже — что потребуется изменить в ИДЗ2.
-
-### 10.1. Этап 1. Отделить доступ к данным от React
-
-- Ввести интерфейс репозитория, например `ExperimentRepository` с методами `list()`, `get(id)`, `create()`, `update()`, `remove(id)`, и сделать его **асинхронным** (сейчас `loadExperiments`/`saveExperiments` синхронны).
-- Реализации: `LocalRepository` (текущие `localStorage` + `IndexedDB`) и будущий `ApiRepository` (HTTP).
-- Заменить прямые вызовы в [`src/App.tsx`](./src/App.tsx) на методы репозитория. Компоненты и расчёты при этом не меняются.
-- Состояние загрузки/ошибки вынести в явные статусы (`idle | loading | ready | error`), чтобы экран не мигал.
-
-### 10.2. Этап 2. API и база данных
-
-- Поднять сервер (Node + Fastify/Express) с REST-эндпоинтами:
-
-  | Метод | Путь | Назначение |
-  |---|---|---|
-  | `POST` | `/api/auth/login` | вход, установка httpOnly-cookie сессии |
-  | `POST` | `/api/auth/logout` | выход |
-  | `GET` | `/api/me` | текущий пользователь |
-  | `GET` | `/api/experiments` | список записей пользователя |
-  | `POST` | `/api/experiments` | создание |
-  | `PATCH` | `/api/experiments/:id` | обновление |
-  | `DELETE` | `/api/experiments/:id` | удаление (каскадно с файлами) |
-  | `POST` | `/api/experiments/:id/files` | загрузка файла (`multipart/form-data`) |
-  | `GET` | `/api/files/:id` | скачивание |
-
-- **PostgreSQL**, схема повторяет сущности из §2: `users`, `experiments`, `reagents`, `products`, `attachments`, `sessions`.
-  - `experiments.user_id → users.id` (внешний ключ, каскадное удаление) — то, чего сейчас нет вообще: все записи «ничьи».
-  - `reagents.experiment_id → experiments.id`, `products.experiment_id → experiments.id` (1:1, уникальный индекс).
-  - `attachments` с полем `scope` (`experiment` / `product`) либо две таблицы — сейчас это два независимых массива в JSON, в реляционной модели удобнее одна таблица со ссылками и типом.
-  - Порядок реагентов хранить явным полем `position`, а не порядком в массиве.
-  - Числовые поля — `numeric` (не `float`), чтобы не терять точность масс и молярных масс; `timestamps` — `timestamptz`.
-- Миграции — через `node-pg-migrate`/Drizzle/Prisma (одно решение, зафиксировать в PRD).
-- Файлы **не** складывать в БД: объектное хранилище (S3-совместимое или локальный каталог), в `attachments` — ключ и метаданные. Ограничение 25 МБ сохранить.
-
-### 10.3. Этап 3. Настоящая авторизация
-
-- Заменить mock: `LoginScreen` отправляет `email + пароль` на `/api/auth/login`.
-- Пароли — `argon2id` (или `bcrypt`), соль на пользователя; в БД только хэш.
-- Сессия — httpOnly + Secure + SameSite-cookie, таблица `sessions` (или подписанный JWT с коротким сроком и refresh-токеном). Токен **не** хранить в `localStorage`.
-- Проверка прав на каждом эндпоинте: запись принадлежит текущему пользователю (иначе 404, а не 403 — чтобы не раскрывать существование чужих записей).
-- Экраны и состояния по памятке: гость → проверка данных → успешный вход / ошибка → выход. Ошибки — понятным текстом («Неверный email или пароль»), без утечки деталей.
-- Опционально — вход через Google (OAuth 2.0 / OIDC), если появится требование.
-
-### 10.4. Этап 4. Перенос уже накопленных данных
-
-- Написать одноразовый импорт: прочитать `eln.v1.experiments`, отправить `POST /api/experiments/import` (или по одной записи), затем блобы из `IndexedDB` → `POST /api/experiments/:id/files`.
-- Правила: `id` записей можно сохранить (UUID), `createdAt`/`updatedAt` — тоже; конфликты решать по `updatedAt`.
-- После успешного импорта — пометить локальную копию как перенесённую (не удалять сразу: нужен откат).
-- Добавить `version` в формат и миграции «на будущее» — поле уже есть, но пока не используется.
-
-### 10.5. Этап 5. Синхронизация и офлайн (после сервера)
-
-- Оптимистичная блокировка: поле `version`/`revision` у записи, при конфликте — 409 и понятное сообщение.
-- Офлайн-очередь изменений (IndexedDB как кэш), повторная отправка при появлении сети.
-- `IndexedDB` остаётся кэшем файлов и черновиков, но источником истины становится сервер.
-- PWA-обвязка — по желанию; для задания достаточно браузерной версии.
-
-### 10.6. Что при этом **не придётся** переписывать
-
-- `calculations.ts` — расчёты не зависят от источника данных.
-- `validation.ts` — правила те же (часть проверок продублируется на сервере).
-- `types.ts` — модель сохраняется; добавятся `userId`, `version`, `position`.
-- Компоненты и `DESIGN.md` — визуальный язык остаётся, меняются только состояния загрузки и ошибок.
-
-### 10.7. Ограничения mock, которые важно проговорить в сдаче
-
-Демо-вход проверяет **только форму и переходы**. Он не подтверждает личность, не защищает данные паролем и не разделяет записи разных людей: любой, кто откроет браузер, увидит весь журнал. До появления сервера это допустимо для учебного прототипа, но не должно подаваться как авторизация.
-
-## 11. Аутентификация и авторизация (mock)
-
-Раздел описывает, как сейчас устроен вход: что именно проверяется, где лежит сессия и почему это ещё не защита данных. План перехода на настоящую авторизацию — в §10.3.
-
-### 11.1. Три сценария входа
-
-Экран входа ([`src/components/LoginScreen.tsx`](./src/components/LoginScreen.tsx)) — одна карточка с предупреждающим баннером и тремя вкладками-переключателями. Вкладка — локальное состояние `method`, а не отдельный маршрут.
-
-| Вкладка | Поля и кнопки | Что проверяется | `method` в сессии | `user` |
-|---|---|---|---|---|
-| **Почта и пароль** | Email, Пароль → «Войти» | только непустые значения; формат email и пароль не проверяются | `password` | введённый email |
-| **Код из письма** | Email → «Получить код» → поле кода и «Войти» | email не пуст; код — ровно 4 цифры (`^\d{4}$`), значение любое | `email_code` | введённый email |
-| **Внешний аккаунт** | «Войти через Google» | ничего: вход выполняется сразу | `google` | `user@gmail.com` |
-
-Нажатие «Получить код» письмо не отправляет — оно только переключает форму в состояние «код отправлен» (`codeSent`). Подтверждение у Google-провайдера тоже имитируется. Все три пути ведут в одну функцию `onLogin(session)`.
-
-### 11.2. Как хранится сессия
-
-Сессия — обычный объект в `localStorage` под ключом **`eln.v1.session`**:
-
-```json
-{
-  "user": "anna@example.test",
-  "email": "anna@example.test",
-  "method": "email_code",
-  "isAuth": true,
-  "loggedInAt": "2026-11-15T10:12:44.318Z"
-}
+    U->>AT: выбрать файл
+    AT->>AT: size ≤ 25 МБ?
+    AT->>A: onAdd(meta, file)
+    A->>A: запись сохранена?
+    alt черновик не сохранён
+        A-->>U: «Сначала сохраните запись»
+    else запись есть
+        A->>F: uploadAttachment(...)
+        F->>SG: upload(user_id/experiment_id/attachment_id)
+        F->>DB: insert attachments (scope, storage_path)
+        alt insert упал
+            F->>SG: remove(object)
+            F-->>A: error
+        else успех
+            F-->>A: meta + storagePath
+            A->>A: добавить в draft, dirty = true
+        end
+    end
 ```
 
-- `user` — то, что видно в шапке (чип с именем); `email` — адрес, под которым вошли;
-- `method` — каким способом вошли (`password` / `email_code` / `google`);
-- `isAuth: true` — признак «вошёл»; без него объект сессией не считается;
-- `loggedInAt` — ISO-время входа (для отладки и будущего срока жизни).
+---
 
-Цикл жизни сессии:
+## 9. Ограничения текущей реализации
 
-1. **Старт приложения:** `useState` в [`src/App.tsx`](./src/App.tsx) вызывает `readSession(localStorage)`. Если сессии нет — рендерится `LoginScreen`, журнал не показывается.
-2. **Вход:** `LoginScreen` собирает объект через `createSession()` и вызывает `onLogin`; `App.handleLogin` пишет его `storeSession()` и держит в состоянии.
-3. **Перезагрузка страницы:** сессия читается заново — вход сохраняется.
-4. **Выход:** кнопка «Выйти» в шапке вызывает `clearSession()` — удаляются и `eln.v1.session`, и старый ключ `eln.v1.user`; при несохранённых правках сначала спрашивается подтверждение.
+- **Нужна сеть.** Без Supabase журнал не загружается, сохранение и файлы недоступны. Офлайн-кэша и очереди нет.
+- **Free-план Supabase может «уснуть».** После простоя проект нужно разбудить в Dashboard; данные не теряются.
+- **Нет автоматической миграции** старых данных из `localStorage`/`IndexedDB`. Ключи прошлой версии не читаются; mock-ключи чистятся.
+- **Нет регистрации, сброса пароля, подтверждения почты и OAuth** в интерфейсе: пользователей создают в Supabase Dashboard (или это делает администратор проекта).
+- **Нет realtime и совместной работы.** Два браузера увидят изменения только после перезагрузки/повторной загрузки списка.
+- **Нет транзакции на всё сохранение.** Родитель и дочерние строки пишутся последовательными запросами; при сбое возможна частично обновлённая запись. Компенсация есть только для создания.
+- **Вложения — после первого сохранения** (см. §6.2).
+- **Файлы ≤ 25 МБ**, суммарный объём ограничен квотой проекта Supabase.
+- **Структуры только показываются** для соединений PubChem; рисования и загрузки структур из файлов нет.
+- **Стехиометрия 1:1**, коэффициенты уравнения не учитываются.
+- **Нет E2E-тестов** в реальном браузере; Vitest покрывает чистые модули, маппинг, авторизацию с моками и часть рендера.
 
-Совместимость: если ключа `eln.v1.session` нет, а старый `eln.v1.user` есть, он подхватывается как сессия (`method: 'password'`, `email` — если значение похоже на адрес). Повреждённый JSON сессии не ломает приложение: пользователь просто увидит экран входа.
+---
 
-### 11.3. Авторизация: что мы **не** ограничиваем
+## 10. Соответствие PRD и что осталось
 
-Проверка «кто вошёл» есть (аутентификация), проверки прав (авторизация) — нет, и это осознанное ограничение прототипа:
+### 10.1. Что изменилось при переходе на Supabase
 
-- **Нет владельца записи.** В модели `Experiment` нет `userId`, поэтому все эксперименты «ничьи» и видны любому, кто вошёл под любым именем.
-- **Нет ролей и прав.** Нельзя «только читать», «только свои», «администратор»: любой вошедший может создать, изменить и удалить любую запись.
-- **Нет серверной проверки.** Сервера нет, значит нет и проверки на стороне, которую пользователь не может обойти: всё решает браузер.
-- **Выход — только UX.** Он скрывает журнал за экраном входа, но данные остаются в `localStorage` и `IndexedDB` и доступны через инструменты браузера.
-- **Проверки входа условные.** Пароль не сравнивается ни с чем, код принимается любой, Google-аккаунт подставляется константой.
-
-Поэтому mock-вход нельзя подавать как защиту данных: он проверяет форму и переходы сценария (гость → проверка данных → успешный вход / ошибка → выход), но не подтверждает личность. Что нужно, чтобы авторизация стала настоящей, — §10.3: таблица `users`, хэши паролей, httpOnly-сессия, проверка владельца на каждом эндпоинте.
-
-### 11.4. Где это в коде
-
-| Файл | Ответственность |
+| Было | Стало |
 |---|---|
-| [`src/auth.ts`](./src/auth.ts) | типы `Session` и `AuthMethod`, `createSession`, `readSession`, `storeSession`, `clearSession`, валидация email/пароля/кода, миграция старого ключа |
-| [`src/components/LoginScreen.tsx`](./src/components/LoginScreen.tsx) | карточка входа, баннер, три вкладки, локальные состояния `method` / `codeSent` / ошибки |
-| [`src/App.tsx`](./src/App.tsx) | состояние `session`, вход, выход, защита журнала от неавторизованного показа |
-| [`src/auth.test.ts`](./src/auth.test.ts), [`src/App.test.tsx`](./src/App.test.tsx) | сессия, миграция, валидация, рендер трёх вкладок и баннера |
+| `localStorage` `eln.v1.experiments` | таблицы `experiments`, `reagents`, `products` |
+| `IndexedDB` `eln-files` | бакет `attachments` + таблица `attachments` |
+| mock-вход, три вкладки, сессия в `localStorage` | Supabase Auth, только почта и пароль, сессия SDK |
+| все записи «ничьи» | `user_id` и RLS на каждой таблице |
+| сборка мусора файлов при старте | удаление объектов вместе с записью/файлом |
+| вложения до сохранения | только после первого сохранения |
+| дублирование как черновик | сохранённая запись копируется сразу, файлы — через Storage |
 
+### 10.2. Что осталось за пределами v1
+
+См. §5 PRD: регистрация и сброс пароля, OAuth, роли, realtime, офлайн, импорт старых данных, экспорт, рисование структур, шаблоны и проекты. Эти направления требуют отдельного согласования и сначала правки PRD.
+
+### 10.3. Мелочи, которые стоит знать
+
+- В интерфейсе продукта единицы выхода — только «г» и «мг»; в модели и базе допустимы `g` / `mg` / `kg`.
+- Сортировка списка — только по `updated_at` (новые сверху).
+- Размер миниатюры структуры в PRD — 64×64; в `DESIGN.md` — 72×72.
+- `isBase`, `density`, `volume`, `concentration` остаются зарезервированными: читаются, хранятся, но в расчётах и UI не используются.
+
+Актуальная точка истины по устройству — этот документ; по требованиям — [`PRD.md`](./PRD.md). При следующем изменении поведения сначала правится PRD (см. [`AGENTS.md`](./AGENTS.md)).
