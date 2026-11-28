@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ChevronLeft, ChevronRight, FlaskConical } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { formatDate } from '../format';
@@ -20,6 +21,33 @@ function excerptOf(experiment: Experiment): string {
 
 export default function Dashboard({ experiments, onOpen }: Props) {
   const [page, setPage] = useState(0);
+  const reduceMotion = useReducedMotion();
+
+  const listVariants = {
+    hidden: { opacity: 0 },
+    show: {
+      opacity: 1,
+      transition: {
+        staggerChildren: reduceMotion ? 0 : 0.045,
+        delayChildren: reduceMotion ? 0 : 0.03,
+      },
+    },
+    exit: { opacity: 0, transition: { duration: reduceMotion ? 0 : 0.1 } },
+  };
+
+  const cardVariants = {
+    hidden: { opacity: 0, y: reduceMotion ? 0 : 8 },
+    show: {
+      opacity: 1,
+      y: 0,
+      transition: { duration: reduceMotion ? 0 : 0.22, ease: 'easeOut' as const },
+    },
+    exit: {
+      opacity: 0,
+      y: reduceMotion ? 0 : -4,
+      transition: { duration: reduceMotion ? 0 : 0.08 },
+    },
+  };
 
   const sorted = useMemo(
     () => [...experiments].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
@@ -68,34 +96,44 @@ export default function Dashboard({ experiments, onOpen }: Props) {
 
       <Statistics experiments={sorted} />
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        {visible.map((experiment) => {
-          const excerpt = excerptOf(experiment);
-          return (
-            <button
-              key={experiment.id}
-              type="button"
-              className="flex h-full cursor-pointer flex-col gap-2 rounded-lg border border-border bg-card p-4 text-left transition-colors hover:border-primary hover:bg-primary-soft/40 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20"
-              onClick={() => onOpen(experiment.id)}
-            >
-              <span className="flex items-start justify-between gap-2">
-                <span className="text-[15px] font-semibold break-words">
-                  {experiment.title.trim() || 'Без названия'}
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={currentPage}
+          initial="hidden"
+          animate="show"
+          exit="exit"
+          variants={listVariants}
+          className="grid gap-3 sm:grid-cols-2"
+        >
+          {visible.map((experiment) => {
+            const excerpt = excerptOf(experiment);
+            return (
+              <motion.button
+                key={experiment.id}
+                variants={cardVariants}
+                type="button"
+                className="flex h-full cursor-pointer flex-col gap-2 rounded-lg border border-border bg-card p-4 text-left transition-colors hover:border-primary hover:bg-primary-soft/40 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20"
+                onClick={() => onOpen(experiment.id)}
+              >
+                <span className="flex items-start justify-between gap-2">
+                  <span className="text-[15px] font-semibold break-words">
+                    {experiment.title.trim() || 'Без названия'}
+                  </span>
+                  <StatusBadge status={experiment.status} />
                 </span>
-                <StatusBadge status={experiment.status} />
-              </span>
 
-              <span className="text-xs tabular-nums text-muted-foreground">
-                {formatDate(experiment.date)} · реагентов: {experiment.reagents.length}
-              </span>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {formatDate(experiment.date)} · реагентов: {experiment.reagents.length}
+                </span>
 
-              <span className="line-clamp-3 text-[13px] text-subtle-foreground">
-                {excerpt || 'Ход эксперимента пока не заполнен.'}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+                <span className="line-clamp-3 text-[13px] text-subtle-foreground">
+                  {excerpt || 'Ход эксперимента пока не заполнен.'}
+                </span>
+              </motion.button>
+            );
+          })}
+        </motion.div>
+      </AnimatePresence>
 
       {totalPages > 1 && (
         <nav

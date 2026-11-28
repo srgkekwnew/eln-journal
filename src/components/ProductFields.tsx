@@ -269,7 +269,7 @@ export default function ProductFields({
         </div>
 
         <div className="grid grid-cols-2 gap-2">
-          <div className="rounded-md bg-muted px-3 py-2.5">
+          <div className="rounded-md bg-muted px-2.5 py-2.5 sm:px-3">
             <span className="label-caps">Теоретический, г</span>
             <span className="mt-0.5 block text-[15px] font-semibold tabular-nums">
               {formatGrams(theoreticalG)}
@@ -277,7 +277,7 @@ export default function ProductFields({
           </div>
           <div
             className={cn(
-              'rounded-md px-3 py-2.5',
+              'rounded-md px-2.5 py-2.5 sm:px-3',
               yieldError ? 'bg-danger-soft' : 'bg-primary-soft',
             )}
           >

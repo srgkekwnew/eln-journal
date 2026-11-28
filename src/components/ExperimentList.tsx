@@ -39,7 +39,7 @@ export default function ExperimentList({
 }: Props) {
   return (
     <aside
-      className="flex flex-col gap-3 rounded-lg border border-border bg-card p-5 lg:sticky lg:top-6 lg:max-h-[calc(100vh-7rem)]"
+      className="flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-card p-5 md:sticky md:top-6 md:max-h-[calc(100vh-7rem)]"
       aria-label="Список экспериментов"
     >
       <div className="flex items-center justify-between">

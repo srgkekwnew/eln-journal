@@ -186,11 +186,16 @@ export default function ReagentTable({
   }
 
   return (
-    <div className="flex flex-col gap-2.5">
+    <div className="flex min-w-0 flex-col gap-2.5">
       <TooltipProvider delayDuration={120}>
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-        <div className="overflow-hidden rounded-md border border-border">
-          <div className="overflow-x-auto">
+        <div className="min-w-0 overflow-hidden rounded-md border border-border">
+          <div
+            className="overflow-x-auto overscroll-x-contain focus-visible:ring-2 focus-visible:ring-primary/20 [contain:paint]"
+            role="region"
+            aria-label="Таблица реагентов"
+            tabIndex={0}
+          >
             <Table className="min-w-[940px] text-[13px] [&_td]:px-1.5 [&_td]:align-top [&_th]:px-1.5">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
@@ -248,6 +253,9 @@ export default function ReagentTable({
         </span>
         <span className="text-[11px] text-muted-foreground">
           Порядок строк меняется перетаскиванием за маркер слева.
+        </span>
+        <span className="text-[11px] text-muted-foreground md:hidden">
+          Таблицу можно прокручивать вбок.
         </span>
       </div>
 

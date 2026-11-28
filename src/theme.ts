@@ -1,6 +1,8 @@
 export type Theme = 'light' | 'dark';
 
 export const THEME_KEY = 'eln.v1.theme';
+/** Длительность плавной смены цветовых токенов; совпадает с CSS-переходом. */
+export const THEME_TRANSITION_MS = 240;
 
 type ReadableStorage = Pick<Storage, 'getItem'>;
 type WritableStorage = Pick<Storage, 'setItem'>;
@@ -44,4 +46,23 @@ export function applyTheme(theme: Theme, root?: HTMLElement): void {
 
   element.classList.toggle('dark', theme === 'dark');
   element.style.colorScheme = theme;
+}
+
+/**
+ * Включает CSS-переход цветовых токенов на время переключения темы.
+ * Возвращает функцию отмены: она снимает класс и очищает таймер.
+ */
+export function startThemeTransition(
+  root: HTMLElement,
+  timeoutMs = THEME_TRANSITION_MS,
+): () => void {
+  root.classList.add('theme-transition');
+  const timer = setTimeout(() => {
+    root.classList.remove('theme-transition');
+  }, timeoutMs);
+
+  return () => {
+    clearTimeout(timer);
+    root.classList.remove('theme-transition');
+  };
 }

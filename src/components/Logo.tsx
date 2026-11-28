@@ -1,4 +1,3 @@
-import { FlaskConical } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 interface Props {
@@ -7,7 +6,7 @@ interface Props {
 }
 
 /**
- * Логотип LabProb: иконка колбы и название.
+ * Логотип LabProb: фирменный знак (колба в малиновом круге) и название.
  * С обработчиком становится кнопкой возврата на главную; без него — статичным
  * брендингом экрана входа.
  */
@@ -24,9 +23,14 @@ export default function Logo({ onClick, className }: Props) {
         className,
       )}
     >
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary-soft text-primary transition-colors group-hover:bg-primary-soft-strong">
-        <FlaskConical className="size-5" aria-hidden="true" />
-      </span>
+      <img
+        src={`${import.meta.env.BASE_URL}logo.svg`}
+        alt=""
+        width={36}
+        height={36}
+        draggable={false}
+        className="size-9 shrink-0 transition-transform duration-200 group-hover:scale-[1.04]"
+      />
       <span className="font-sans text-[20px] leading-none font-semibold tracking-tight text-foreground transition-colors group-hover:text-primary">
         LabProb
       </span>

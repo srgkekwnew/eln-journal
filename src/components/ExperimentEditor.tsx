@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import {
+  ArrowLeft,
   Calculator,
   ClipboardList,
   Copy,
@@ -51,6 +52,8 @@ interface Props {
   onDuplicate: () => void;
   onSave: () => void;
   onDelete: () => void;
+  /** Возврат к списку на телефоне; на десктопе кнопка скрыта. */
+  onBack: () => void;
 }
 
 function SectionCard({
@@ -63,12 +66,12 @@ function SectionCard({
   children: ReactNode;
 }) {
   return (
-    <section className="rounded-lg border border-border bg-card">
-      <header className="flex items-center gap-2 border-b border-divider px-5 py-3">
+    <section className="min-w-0 rounded-lg border border-border bg-card">
+      <header className="flex items-center gap-2 border-b border-divider px-4 py-3 sm:px-5">
         <Icon className="size-4 text-primary" aria-hidden="true" />
         <h3 className="text-[15px] leading-snug font-semibold">{title}</h3>
       </header>
-      <div className="px-5 py-4">{children}</div>
+      <div className="min-w-0 px-4 py-4 sm:px-5">{children}</div>
     </section>
   );
 }
@@ -92,6 +95,7 @@ export default function ExperimentEditor({
   onDuplicate,
   onSave,
   onDelete,
+  onBack,
 }: Props) {
   const statusValue = STATUS_OPTIONS.some((option) => option.value === draft.status)
     ? draft.status
@@ -103,23 +107,34 @@ export default function ExperimentEditor({
 
   return (
     <form
-      className="flex flex-col gap-4"
+      className="flex min-w-0 flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
         onSave();
       }}
     >
-      <section className="rounded-lg border border-border bg-card">
-        <div className="flex flex-col gap-3 px-5 py-3.5 md:flex-row md:items-center md:justify-between">
-          <div className="flex flex-wrap items-center gap-2.5">
+      <section className="sticky top-0 z-20 rounded-lg border border-border bg-card md:static">
+        <div className="flex flex-col gap-3 px-4 py-3.5 sm:px-5 md:flex-row md:items-center md:justify-between">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="-ml-2 shrink-0 md:hidden"
+              onClick={onBack}
+              aria-label="Назад к списку"
+              title="Назад к списку"
+            >
+              <ArrowLeft />
+            </Button>
             <h2 className="text-[15px] font-semibold">Запись</h2>
             <StatusBadge status={draft.status} />
             {dirty && <span className="text-xs font-semibold text-warning">● не сохранено</span>}
           </div>
-          <div className="flex gap-2">
+          <div className="grid grid-cols-2 gap-2 md:flex md:flex-wrap md:items-center">
             <Button
               type="submit"
-              className="flex-1 md:flex-none"
+              className="col-span-2 md:col-span-1"
               disabled={yieldInvalid || saving}
               title={
                 yieldInvalid

@@ -19,6 +19,7 @@
 ## Технологический стек (зафиксирован)
 
 - React 19 + Vite 8 + TypeScript 7; Tailwind CSS 4 + shadcn/ui (Radix); Recharts 3 для графиков; dnd-kit для перетаскивания; Vitest 5 для тестов.
+- Анимации — `motion` (современный framer-motion); PWA — `vite-plugin-pwa` + Workbox. Это не UI-библиотеки и не стейт-менеджеры, стек не меняют.
 - **Без** Redux/zustand и без прочих UI-библиотек: состояние — хуки React.
 - Стилизация — только токенами из `DESIGN.md` через Tailwind-тему (`src/index.css`); сторонние цвета и произвольные тени не вводить.
 - Вычисляемые величины (моли, теоретический выход, %) не хранятся — считаются на лету.
@@ -41,10 +42,14 @@
 | Поиск, фильтр, сортировка | [`src/search.ts`](./src/search.ts) |
 | PubChem (CAS → формула, `M`, `CID`), GHS и выбор транспорта | [`src/pubchem.ts`](./src/pubchem.ts), [`src/ghs.ts`](./src/ghs.ts), [`src/pubchemTransport.ts`](./src/pubchemTransport.ts) |
 | Офлайн-молярная масса по формуле | [`src/molarMass.ts`](./src/molarMass.ts), [`src/elements.ts`](./src/elements.ts) |
-| Тема | [`src/theme.ts`](./src/theme.ts) |
-| Модальное окно структуры | [`src/components/StructureDialog.tsx`](./src/components/StructureDialog.tsx), [`src/components/ui/dialog.tsx`](./src/components/ui/dialog.tsx) |
+| Тема | [`src/theme.ts`](./src/theme.ts), [`src/index.css`](./src/index.css) |
+| Мобильная вёрстка, breakpoint 768 px | [`src/viewport.ts`](./src/viewport.ts), [`src/App.tsx`](./src/App.tsx) |
+| Логотип, favicon и PWA-иконки | [`public/logo.svg`](./public/logo.svg), [`src/components/Logo.tsx`](./src/components/Logo.tsx), остальные файлы в `public/` |
+| PWA: манифест, Service Worker, мета-теги | [`vite.config.ts`](./vite.config.ts), [`index.html`](./index.html), `public/` |
+| Модальное окно структуры и анимация диалогов | [`src/components/StructureDialog.tsx`](./src/components/StructureDialog.tsx), [`src/components/ui/dialog.tsx`](./src/components/ui/dialog.tsx) |
+| Анимации карточек и темы | [`src/components/Dashboard.tsx`](./src/components/Dashboard.tsx), [`src/App.tsx`](./src/App.tsx), [`src/main.tsx`](./src/main.tsx) |
 | Экраны и компоненты | [`src/components/`](./src/components); примитивы — `src/components/ui/` |
-| Прокси к PubChem | [`vite.config.ts`](./vite.config.ts) |
+| Прокси к PubChem и сборка PWA | [`vite.config.ts`](./vite.config.ts) |
 
 ## Команды (фактические, проверены)
 
@@ -81,16 +86,18 @@
 
 ## Что проверять после доработки
 
-1. `.\run.cmd test` — все тесты зелёные (сейчас 176). Новую логику закрывать тестами в `*.test.ts` рядом с модулем.
+1. `.\run.cmd test` — все тесты зелёные (сейчас 181). Новую логику закрывать тестами в `*.test.ts` рядом с модулем.
 2. `.\run.cmd build` — `tsc --noEmit` без ошибок и успешная сборка.
 3. `.\run.cmd dev` — открыть `http://localhost:5173` и вручную пройти затронутый сценарий: войти, создать/сохранить запись, перезагрузить страницу (данные должны остаться), прикрепить и скачать файл, проверить дублирование/удаление, а также клик по миниатюре структуры.
 4. Отдельно проверить изоляцию: второй пользователь не видит записи первого (RLS).
-5. Если менялось поведение — обновить `PRD.md`, `ARCHITECTURE.md`, при необходимости `README.md` и `SUPABASE_SETUP.md`.
-6. Перед сдачей — пересобрать архив без `node_modules`, `dist`, `.git` и рабочих скриншотов.
+5. Мобильная вёрстка: в DevTools `390×844` видна одна панель, карточка открывает редактор, «← Назад к списку» возвращает список, таблица реагентов прокручивается вбок, страница — нет. На `768 px` снова две панели.
+6. PWA: `.\run.cmd build` + `.\run.cmd preview` → `http://localhost:4173/eln-journal/`; DevTools → Application: манифест без ошибок, `sw.js` activated; установка открывает standalone-окно. В `dev` Service Worker отсутствует намеренно.
+7. Если менялось поведение — обновить `PRD.md`, `ARCHITECTURE.md`, при необходимости `README.md` и `SUPABASE_SETUP.md`.
+8. Перед сдачей — пересобрать архив без `node_modules`, `dist`, `.git` и рабочих скриншотов.
 
 ## Границы v1
 
-Не реализуем без отдельного согласования: рисование структур, автоопределение уравнения реакции, экспорт PDF/Word/CSV, сброс пароля, OTP-код из письма, роли, realtime, офлайн-режим, импорт старых локальных данных, шаблоны и теги, многостадийные схемы. Подробно — раздел 5 PRD. Все эти направления требуют сначала правки PRD.
+Не реализуем без отдельного согласования: рисование структур, автоопределение уравнения реакции, экспорт PDF/Word/CSV, сброс пароля, OTP-код из письма, роли, realtime, полноценный офлайн-режим (данные и очередь), импорт старых локальных данных, шаблоны и теги, многостадийные схемы. Подробно — раздел 5 PRD. Все эти направления требуют сначала правки PRD.
 
 ## Ключевые правила расчётов (кратко)
 

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { LogOut, Moon, Sun } from 'lucide-react';
 import Dashboard from './components/Dashboard';
 import ExperimentEditor from './components/ExperimentEditor';
@@ -26,9 +27,17 @@ import {
   updateExperiment as updateExperimentRecord,
 } from './storage';
 import { isSupabaseConfigured, SUPABASE_CONFIG_ERROR } from './supabase';
-import { applyTheme, resolveInitialTheme, storeTheme, toggleTheme, type Theme } from './theme';
+import {
+  applyTheme,
+  resolveInitialTheme,
+  startThemeTransition,
+  storeTheme,
+  toggleTheme,
+  type Theme,
+} from './theme';
 import type { AttachmentMeta, Experiment, Product, Reagent, StatusFilter } from './types';
 import { hasErrors, validateExperiment, type ValidationErrors } from './validation';
+import { useIsMobile } from './viewport';
 
 function cloneExperiment(experiment: Experiment): Experiment {
   return {
@@ -99,6 +108,9 @@ export default function App() {
   const [storageError, setStorageError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [mobileView, setMobileView] = useState<'list' | 'editor'>('list');
+  const isMobile = useIsMobile();
+  const themeTransition = useRef<(() => void) | null>(null);
 
   // Проверяем конфигурацию, восстанавливаем сессию и подписываемся на вход/выход.
   useEffect(() => {
@@ -151,6 +163,7 @@ export default function App() {
       setDraft(null);
       setDirty(false);
       setErrors({});
+      setMobileView('list');
       return;
     }
 
@@ -173,6 +186,14 @@ export default function App() {
     };
   }, [session?.userId]);
 
+  // При размонтировании не оставляем класс плавного перехода на <html>.
+  useEffect(
+    () => () => {
+      themeTransition.current?.();
+    },
+    [],
+  );
+
   const visibleExperiments = useMemo(
     () => filterExperiments(experiments, query, statusFilter),
     [experiments, query, statusFilter],
@@ -184,9 +205,15 @@ export default function App() {
     setSession(next);
     setAuthError(null);
     setStorageError(null);
+    setMobileView('list');
   }
 
   function handleToggleTheme() {
+    // Класс на <html> включает CSS-переход токенов; таймер снимает его,
+    // чтобы обычные hover-эффекты оставались быстрыми.
+    themeTransition.current?.();
+    themeTransition.current = startThemeTransition(document.documentElement);
+
     const next = toggleTheme(theme);
     setTheme(next);
     applyTheme(next);
@@ -205,6 +232,7 @@ export default function App() {
     setDraft(null);
     setDirty(false);
     setErrors({});
+    setMobileView('list');
   }
 
   function confirmDiscard(): boolean {
@@ -213,21 +241,28 @@ export default function App() {
   }
 
   function handleLogoClick() {
-    if (!draft) return;
-    if (!canLeaveExperiment(dirty, (message) => window.confirm(message))) return;
-    setDraft(null);
-    setDirty(false);
-    setErrors({});
+    if (draft) {
+      if (!canLeaveExperiment(dirty, (message) => window.confirm(message))) return;
+      setDraft(null);
+      setDirty(false);
+      setErrors({});
+    }
+    setMobileView('list');
   }
 
   function openExperiment(id: string) {
-    if (draft?.id === id && !dirty) return;
+    // Повторный клик по уже открытой записи не сбрасывает несохранённые правки.
+    if (draft?.id === id) {
+      setMobileView('editor');
+      return;
+    }
     if (!confirmDiscard()) return;
     const target = experiments.find((experiment) => experiment.id === id);
     if (!target) return;
     setDraft(cloneExperiment(target));
     setErrors({});
     setDirty(false);
+    setMobileView('editor');
   }
 
   function startNew() {
@@ -235,6 +270,7 @@ export default function App() {
     setDraft(createExperiment());
     setErrors({});
     setDirty(false);
+    setMobileView('editor');
   }
 
   function patchDraft(patch: Partial<Experiment>) {
@@ -500,6 +536,7 @@ export default function App() {
       setDraft(null);
       setDirty(false);
       setErrors({});
+      setMobileView('list');
       return;
     }
 
@@ -517,6 +554,7 @@ export default function App() {
     setDirty(false);
     setErrors({});
     setStorageError(null);
+    setMobileView('list');
   }
 
   if (configError) {
@@ -531,16 +569,58 @@ export default function App() {
     return <LoginScreen onLogin={handleLogin} initialError={authError} />;
   }
 
+  const listPanel = (
+    <ExperimentList
+      experiments={visibleExperiments}
+      totalCount={experiments.length}
+      selectedId={draft?.id ?? null}
+      query={query}
+      statusFilter={statusFilter}
+      onQueryChange={setQuery}
+      onStatusFilterChange={setStatusFilter}
+      onSelect={openExperiment}
+      onCreate={startNew}
+    />
+  );
+
+  const editorPanel = draft ? (
+    <ExperimentEditor
+      draft={draft}
+      dirty={dirty}
+      saving={saving}
+      attachmentsDisabled={!isPersisted}
+      errors={errors}
+      onChange={patchDraft}
+      onReagentChange={patchReagent}
+      onAddReagent={addReagent}
+      onRemoveReagent={removeReagent}
+      onReorderReagents={reorderReagents}
+      onProductChange={patchProduct}
+      onAddAttachment={addAttachment}
+      onRemoveAttachment={removeAttachment}
+      onAddProductAttachment={addProductAttachment}
+      onRemoveProductAttachment={removeProductAttachment}
+      onDuplicate={() => void duplicate()}
+      onSave={() => void save()}
+      onDelete={() => void remove()}
+      onBack={handleLogoClick}
+    />
+  ) : null;
+
+  const showMobileEditor = mobileView === 'editor' && editorPanel !== null;
+
   return (
-    <div className="min-h-full px-4 py-5 sm:px-6">
-      <header className="mb-4 flex flex-wrap items-start justify-between gap-4">
-        <div>
+    <div className="min-h-full px-4 py-4 sm:px-6 sm:py-5">
+      <header className="mb-3 flex items-start justify-between gap-3 sm:mb-4">
+        <div className="min-w-0">
           <h1 className="sr-only">LabProb — электронный лабораторный журнал</h1>
           <Logo onClick={handleLogoClick} />
-          <p className="mt-1 text-[13px] text-muted-foreground">Электронный лабораторный журнал</p>
+          <p className="mt-1 hidden text-[13px] text-muted-foreground sm:block">
+            Электронный лабораторный журнал
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 sm:gap-2">
           <Button
             type="button"
             variant="ghost"
@@ -549,19 +629,37 @@ export default function App() {
             title={theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
             onClick={handleToggleTheme}
           >
-            {theme === 'dark' ? <Sun /> : <Moon />}
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.span
+                key={theme}
+                initial={{ opacity: 0, rotate: theme === 'dark' ? -45 : 45, scale: 0.9 }}
+                animate={{ opacity: 1, rotate: 0, scale: 1 }}
+                exit={{ opacity: 0, rotate: theme === 'dark' ? 45 : -45, scale: 0.9 }}
+                transition={{ duration: 0.14 }}
+                className="inline-flex items-center justify-center"
+              >
+                {theme === 'dark' ? <Sun /> : <Moon />}
+              </motion.span>
+            </AnimatePresence>
           </Button>
           <span
-            className="rounded-full border border-border bg-card px-3 py-1.5 text-[13px] font-medium"
+            className="hidden max-w-[10rem] items-center rounded-full border border-border bg-card px-3 py-1.5 text-[13px] font-medium sm:inline-flex"
             title={session.email}
           >
-            {session.name}
+            <span className="truncate">{session.name}</span>
           </span>
-          <Button type="button" variant="ghost" size="sm" onClick={() => void handleLogout()}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label="Выйти"
+            title="Выйти"
+            onClick={() => void handleLogout()}
+          >
             <LogOut />
-            Выйти
+            <span className="hidden sm:inline">Выйти</span>
           </Button>
-          <div className="inline-flex items-baseline gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-[13px] whitespace-nowrap text-muted-foreground">
+          <div className="hidden items-baseline gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-[13px] whitespace-nowrap text-muted-foreground sm:inline-flex">
             <strong className="text-base font-semibold tabular-nums text-foreground">
               {experiments.length}
             </strong>
@@ -581,44 +679,12 @@ export default function App() {
 
       {loading ? (
         <LoadingScreen message="Загружаю журнал…" />
+      ) : isMobile ? (
+        <main className="min-w-0">{showMobileEditor ? editorPanel : listPanel}</main>
       ) : (
-        <main className="grid items-start gap-4 lg:grid-cols-[340px_minmax(0,1fr)]">
-          <ExperimentList
-            experiments={visibleExperiments}
-            totalCount={experiments.length}
-            selectedId={draft?.id ?? null}
-            query={query}
-            statusFilter={statusFilter}
-            onQueryChange={setQuery}
-            onStatusFilterChange={setStatusFilter}
-            onSelect={openExperiment}
-            onCreate={startNew}
-          />
-
-          {draft ? (
-            <ExperimentEditor
-              draft={draft}
-              dirty={dirty}
-              saving={saving}
-              attachmentsDisabled={!isPersisted}
-              errors={errors}
-              onChange={patchDraft}
-              onReagentChange={patchReagent}
-              onAddReagent={addReagent}
-              onRemoveReagent={removeReagent}
-              onReorderReagents={reorderReagents}
-              onProductChange={patchProduct}
-              onAddAttachment={addAttachment}
-              onRemoveAttachment={removeAttachment}
-              onAddProductAttachment={addProductAttachment}
-              onRemoveProductAttachment={removeProductAttachment}
-              onDuplicate={() => void duplicate()}
-              onSave={() => void save()}
-              onDelete={() => void remove()}
-            />
-          ) : (
-            <Dashboard experiments={experiments} onOpen={openExperiment} />
-          )}
+        <main className="grid min-w-0 items-start gap-4 md:grid-cols-[320px_minmax(0,1fr)]">
+          {listPanel}
+          {editorPanel ?? <Dashboard experiments={experiments} onOpen={openExperiment} />}
         </main>
       )}
     </div>

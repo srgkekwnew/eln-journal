@@ -3,11 +3,12 @@ import { describe, expect, it } from 'vitest';
 import Logo from './Logo';
 
 describe('Logo', () => {
-  it('показывает иконку колбы и название LabProb', () => {
+  it('показывает фирменный знак и название LabProb', () => {
     const html = renderToStaticMarkup(<Logo onClick={() => undefined} />);
 
     expect(html).toContain('LabProb');
-    expect(html).toContain('lucide-flask-conical');
+    expect(html).toContain('logo.svg');
+    expect(html).not.toContain('lucide-flask-conical');
     expect(html).toContain('cursor-pointer');
     expect(html).toContain('aria-label="LabProb — на главную"');
   });

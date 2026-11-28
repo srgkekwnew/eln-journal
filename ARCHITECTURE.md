@@ -2,7 +2,7 @@
 
 > Документ описывает **фактическую** реализацию версии v1 + Supabase (этапы F–G). Требования — в [`PRD.md`](./PRD.md), оформление — в [`DESIGN.md`](./DESIGN.md), правила работы агента — в [`AGENTS.md`](./AGENTS.md), подключение базы — в [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md).
 
-Версия документа: 28.11.2026. Соответствует состоянию кода: **176 тестов проходят**, `tsc --noEmit` без ошибок, `vite build` собирается.
+Версия документа: 29.11.2026. Соответствует состоянию кода: **181 тест проходит**, `tsc --noEmit` без ошибок, `vite build` собирается.
 
 ---
 
@@ -23,9 +23,12 @@
 
 - **`src/factory.ts`** — пустые записи, реагенты, продукт, `newId()` (UUID), сегодняшняя дата, `MAX_REAGENTS = 10`.
 - **`src/duplicate.ts`** — чистая копия эксперимента («Копия: …», новые `id`, сегодняшняя дата, статус «Черновик»); пути файлов очищаются, потому что копирование объектов делает `App`.
+- **`src/viewport.ts`** — граница мобильной вёрстки `768 px`, `isMobileWidth()` и хук `useIsMobile()` на `useSyncExternalStore` + `matchMedia`.
+- **`src/components/Logo.tsx`** — фирменный знак `public/logo.svg` (колба в малиновом круге) и название.
 - **`src/components/StructureDialog.tsx`** — модальное окно 2D-структуры и ссылка в PubChem.
-- **`src/components/ui/`** — shadcn/ui (Radix): Button, Input, Label, Textarea, Select, Table, Badge, Card, Checkbox, Tooltip, Dialog.
-- **`src/index.css`** — токены `DESIGN.md` в Tailwind-теме.
+- **`src/components/ui/`** — shadcn/ui (Radix): Button, Input, Label, Textarea, Select, Table, Badge, Card, Checkbox, Tooltip, Dialog; `DialogContent` анимирован через `motion`.
+- **`src/index.css`** — токены `DESIGN.md` в Tailwind-теме и CSS-переход цветов на время смены темы.
+- **`public/`** — `logo.svg`, `favicon.ico`, `favicon-32x32.png`, `apple-touch-icon.png`, `pwa-192x192.png`, `pwa-512x512.png`, `pwa-maskable-512x512.png`.
 
 ### 1.1. Что где хранится
 
@@ -60,10 +63,32 @@
 | `errors` | ошибки валидации по путям полей |
 | `storageError` | сообщение об ошибке Supabase или конфигурации (баннер) |
 | `query`, `statusFilter` | поиск и фильтр списка |
+| `mobileView` | на телефоне (`<768 px`) — какая панель видна: `'list'` или `'editor'` |
+| `isMobile` | результат `useIsMobile()`; при ресайзе обновляется через `matchMedia` |
+| `themeTransition` | `useRef` с функцией отмены CSS-перехода темы; очищается при размонтировании |
 
 **Важное правило:** вычисляемые величины не хранятся. Моли `n`, теоретический выход, выход в процентах и признак «лимитирующий» считаются на лету при каждом рендере из реагентов и продукта. В базу попадают только введённые пользователем значения и служебные метки времени.
 
-**Возврат на дашборд.** Клик по логотипу LabProb в шапке вызывает `handleLogoClick` в [`src/App.tsx`](./src/App.tsx). Если редактор открыт, проверка `canLeaveExperiment(dirty, confirm)` из [`src/navigation.ts`](./src/navigation.ts) либо сразу разрешает закрытие (нет правок), либо показывает `window.confirm('У вас есть несохраненные изменения. Вы уверены, что хотите выйти?')`. При подтверждении сбрасываются `draft = null`, `dirty = false`, `errors = {}` — снова показывается дашборд.
+**Возврат на дашборд.** Клик по логотипу LabProb в шапке вызывает `handleLogoClick` в [`src/App.tsx`](./src/App.tsx). Если редактор открыт, проверка `canLeaveExperiment(dirty, confirm)` из [`src/navigation.ts`](./src/navigation.ts) либо сразу разрешает закрытие (нет правок), либо показывает `window.confirm('У вас есть несохраненные изменения. Вы уверены, что хотите выйти?')`. При подтверждении сбрасываются `draft = null`, `dirty = false`, `errors = {}`, а `mobileView` переключается на `list` — на телефоне виден список, на десктопе дашборд. Та же функция используется кнопкой «← Назад к списку» в шапке редактора.
+
+### 1.3. PWA и Service Worker
+
+PWA собирается [`vite-plugin-pwa`](https://vite-pwa-org.netlify.app/) 2 в [`vite.config.ts`](./vite.config.ts):
+
+- `registerType: 'autoUpdate'`, `injectRegister: 'auto'` — в `dist/index.html` появляются `<link rel="manifest">` и `registerSW.js`; новый Service Worker активируется сам.
+- Манифест: `name`/`short_name` LabProb, `display: standalone`, `theme_color #C2185B`, `background_color #F6F7F9`, `lang: ru`, `start_url: './'`, `scope: './'` (относительно `/eln-journal/`), иконки 192, 512 и maskable 512.
+- Workbox `generateSW` прекеширует `js/css/html/svg/png/ico/webmanifest/woff2`, `navigateFallback: 'index.html'` для SPA, `cleanupOutdatedCaches`, `skipWaiting`/`clientsClaim`; runtime-кэш: Google Fonts (`StaleWhileRevalidate`/`CacheFirst`) и PNG-структуры PubChem (`CacheFirst`, 30 дней).
+- Service Worker регистрируется только в production-сборке (`dist/sw.js`, scope `/eln-journal/`); в `pnpm dev` его нет, чтобы HMR не получал старые модули.
+- Иконки и `logo.svg` лежат в `public/` и копируются в `dist/`; `index.html` содержит `theme-color`, `apple-mobile-web-app-*`, `viewport-fit=cover`, favicon и Apple Touch Icon.
+- Офлайн доступна только оболочка/экран входа. Supabase Auth, PostgREST и Storage в кэш не попадают: журнал без сети не загружается и не сохраняется.
+
+### 1.4. Адаптивность и анимации
+
+- `useIsMobile()` в [`src/viewport.ts`](./src/viewport.ts) слушает `(max-width: 767px)`; на `<768 px` `App` рендерит либо `ExperimentList`, либо `ExperimentEditor` в зависимости от `mobileView`. На `>=768 px` — CSS-grid `320px + minmax(0,1fr)` и обе панели.
+- Открытие карточки/«+ Новый опыт» ставит `mobileView = 'editor'`; «← Назад к списку» и логотип проверяют несохранённые правки и сбрасывают `draft`. Повторный клик по уже открытой записи не сбрасывает правки.
+- Таблица реагентов прокручивается внутри контейнера `overflow-x-auto` с `contain: paint`; это не даёт её ширине `940 px` растягивать документ, поэтому страница на телефоне не едет вбок.
+- [`src/main.tsx`](./src/main.tsx) оборачивает приложение в `MotionConfig reducedMotion="user"`. Дашборд использует `AnimatePresence` + stagger-варианты; `ui/dialog.tsx` держит `open` в контексте, монтирует Radix `forceMount` и анимирует overlay/content через `AnimatePresence`.
+- Смена темы: `startThemeTransition()` в [`src/theme.ts`](./src/theme.ts) добавляет на `<html>` класс `theme-transition` на 240 мс; CSS в [`src/index.css`](./src/index.css) интерполирует `background-color`, `border-color`, `color`, `fill`, `stroke`. При `prefers-reduced-motion: reduce` длительность перехода — 0.01 мс.
 
 ---
 
@@ -528,7 +553,7 @@ sequenceDiagram
 
 ## 9. Ограничения текущей реализации
 
-- **Нужна сеть.** Без Supabase журнал не загружается, сохранение и файлы недоступны. Офлайн-кэша и очереди нет.
+- **Нужна сеть для данных.** Service Worker кэширует оболочку, но Supabase Auth/PostgREST/Storage не кэшируются: без сети журнал не загружается, сохранение и файлы недоступны. Офлайн-очереди нет.
 - **Free-план Supabase может «уснуть».** После простоя проект нужно разбудить в Dashboard; данные не теряются.
 - **Нет автоматической миграции** старых данных из `localStorage`/`IndexedDB`. Ключи прошлой версии не читаются; mock-ключи чистятся.
 - **Нет сброса пароля, OTP-кода и ролей** в интерфейсе: восстановление пароля и приглашения делаются в Supabase Dashboard.
@@ -566,5 +591,7 @@ sequenceDiagram
 - Сортировка списка — только по `updated_at` (новые сверху).
 - Размер миниатюры структуры в PRD — 64×64; в `DESIGN.md` — 72×72.
 - `isBase`, `density`, `volume`, `concentration` остаются зарезервированными: читаются, хранятся, но в расчётах и UI не используются.
+- Мобильная граница — `768 px` (`md` в Tailwind): на `767 px` ещё одна панель, на `768 px` уже две. Список в двухпанельном режиме — `320 px`.
+- Service Worker и манифест генерируются только в `vite build`; `vite dev` их не отдаёт. Для проверки PWA нужен `preview` или GitHub Pages.
 
 Актуальная точка истины по устройству — этот документ; по требованиям — [`PRD.md`](./PRD.md). При следующем изменении поведения сначала правится PRD (см. [`AGENTS.md`](./AGENTS.md)).
