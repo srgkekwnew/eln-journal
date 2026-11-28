@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — устройство электронного лабораторного журнала
 
-> Документ описывает **фактическую** реализацию версии v1 + Supabase (этап F). Требования — в [`PRD.md`](./PRD.md), оформление — в [`DESIGN.md`](./DESIGN.md), правила работы агента — в [`AGENTS.md`](./AGENTS.md), подключение базы — в [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md).
+> Документ описывает **фактическую** реализацию версии v1 + Supabase (этапы F–G). Требования — в [`PRD.md`](./PRD.md), оформление — в [`DESIGN.md`](./DESIGN.md), правила работы агента — в [`AGENTS.md`](./AGENTS.md), подключение базы — в [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md).
 
 Версия документа: 28.11.2026. Соответствует состоянию кода: **176 тестов проходят**, `tsc --noEmit` без ошибок, `vite build` собирается.
 
@@ -375,6 +375,15 @@ supabase
 ---
 
 ## 7. Авторизация
+
+Кратко о потоке:
+
+| Поток | Что происходит | Код |
+|---|---|---|
+| Вход | email + пароль → `signInWithPassword` → сессия SDK | `signIn` |
+| Регистрация | `signUp` + `emailRedirectTo` → письмо → ссылка → `detectSessionInUrl` → `SIGNED_IN` | `signUp` |
+| Google | `signInWithOAuth` → Google → callback Supabase → `redirectTo` → `detectSessionInUrl` → `SIGNED_IN` | `signInWithGoogle` |
+| Выход | `signOut` → `SIGNED_OUT` → очистка состояния | `signOut` |
 
 ### 7.1. Вход и регистрация
 
