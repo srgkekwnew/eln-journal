@@ -18,7 +18,7 @@
 - Поле CAS RN у каждого реагента и у целевого продукта.
 - Поиск по CAS через PUG REST: автоподстановка брутто-формулы, молярной массы и загрузка 2D-структуры (PNG по CID).
 - Ручной ввод формулы и массы сохраняется; при недоступности сети интерфейс показывает сообщение и не теряет данные.
-- Запросы идут через прокси Vite (`/pubchem/*` → `/rest/pug/*`), поэтому CORS не мешает.
+- В dev-сервере запросы идут через прокси Vite (`/pubchem/*` → `/rest/pug/*`); production-сборка обращается к PubChem напрямую — сервис разрешает CORS (`Access-Control-Allow-Origin: *`), поэтому поиск по CAS работает и на GitHub Pages.
 - Клик по миниатюре 2D-структуры открывает модальное окно с крупной картинкой и ссылкой «Открыть в PubChem».
 
 **Выход и катализаторы**
@@ -48,11 +48,16 @@
 Зависимости уже установлены в `node_modules`. В системе нет глобального Node.js, поэтому используется встроенный рантайм DeepSeek Harness.
 
 ```powershell
-.\run.cmd dev      # dev-сервер на http://localhost:5173
+.\run.cmd dev      # dev-сервер на http://localhost:5173/eln-journal/
 .\run.cmd build    # проверка типов + сборка в dist/
 .\run.cmd test     # тесты Vitest
-.\run.cmd preview  # собранная версия из dist/, http://localhost:4173
+.\run.cmd preview  # собранная версия из dist/, http://localhost:4173/eln-journal/
 ```
+
+В `vite.config.ts` задан `base: '/eln-journal/'` — так сайт публикуется на GitHub
+Pages по адресу `https://<логин>.github.io/eln-journal/`. Поэтому и локально
+приложение открывается по этому пути: с корня `http://localhost:5173` Vite
+перенаправляет на `/eln-journal/`.
 
 Если Node.js установлен глобально:
 
@@ -78,6 +83,19 @@ VITE_SUPABASE_ANON_KEY=<publishable key>
 
 Публичный ключ попадает в бандл — это нормально. Доступ к данным ограничивают RLS-политики; секретный ключ (`sb_secret_...` / `service_role`) в браузер не кладётся.
 
+## Публикация на GitHub Pages
+
+Каждый пуш в `main` запускает [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml): установка pnpm и зависимостей → `pnpm test` → `pnpm build` (переменные Supabase передаются из секретов репозитория) → публикация `dist/` через `actions/upload-pages-artifact` и `actions/deploy-pages`.
+
+Что нужно сделать один раз в настройках репозитория:
+
+1. **Settings → Secrets and variables → Actions** — добавить секреты `VITE_SUPABASE_URL` и `VITE_SUPABASE_ANON_KEY` (те же значения, что в `.env.local`).
+2. **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+
+Сайт: `https://<логин>.github.io/eln-journal/`. Подробная пошаговая инструкция, разбор ошибок и ограничения — в [`DEPLOY.md`](./DEPLOY.md).
+
+Автоподстановка по CAS и GHS работают и на сайте: production-сборка запрашивает PubChem напрямую, сервис разрешает CORS. Прокси Vite нужен только dev-серверу. Вход, записи и вложения работают, так как ходят напрямую в Supabase.
+
 ## Установка зависимостей
 
 ```powershell
@@ -95,8 +113,8 @@ VITE_SUPABASE_ANON_KEY=<publishable key>
 - shadcn/ui (Radix): Button, Input, Label, Textarea, Select, Table, Badge, Card, Checkbox, Tooltip, Dialog.
 - Recharts 3 — графики на дашборде (вынесены в отдельный чанк `charts`).
 - `@supabase/supabase-js` — Auth, PostgREST, Storage.
-- PubChem PUG REST через прокси Vite (dev и preview), без API-ключа.
-- Vitest 5 — 139 тестов.
+- PubChem PUG REST: dev-сервер — через прокси Vite, production — напрямую (CORS), без API-ключа.
+- Vitest 5 — 146 тестов.
 
 ## Структура
 
@@ -105,6 +123,8 @@ DESIGN.md                 — дизайн-система
 PRD.md                    — требования к продукту
 ARCHITECTURE.md           — устройство, сущности, Supabase и хранение
 SUPABASE_SETUP.md         — пошаговое подключение базы и Storage
+DEPLOY.md                 — публикация на GitHub Pages: секреты, Pages, Actions
+.github/workflows/        — CI/CD: тесты, сборка и деплой в main
 supabase/                 — SQL: схема, RLS, бакет
 src/
   supabase.ts             — клиент Supabase и проверка env
@@ -123,6 +143,7 @@ src/
   factory.ts              — создание пустых записей и id
   calculations.ts         — n = m / M, лимитирующий, теоретический выход, %
   pubchem.ts              — CAS-валидация, запросы к PUG REST, URL структур
+  pubchemTransport.ts     — прокси Vite в dev или прямой запрос в production
   validation.ts           — правила валидации полей
   search.ts               — поиск и фильтрация списка
   format.ts, inputs.ts    — форматирование и разбор чисел
@@ -145,7 +166,7 @@ src/
 
 ## Тесты
 
-139 тестов: расчёты (лимитирующий реагент, выход, ограничение 100 %), PubChem и ссылка на соединение, GHS, молярная масса по формуле, дублирование, маппинг строк Supabase, ошибки Supabase и Storage, авторизация, вложения, тема, статистика, формулы, валидация, поиск и рендер.
+146 тестов: расчёты (лимитирующий реагент, выход, ограничение 100 %), PubChem и ссылка на соединение, транспорт PubChem (прокси/напрямую), GHS, молярная масса по формуле, дублирование, маппинг строк Supabase, ошибки Supabase и Storage, авторизация, вложения, тема, статистика, формулы, валидация, поиск и рендер.
 
 ```
 src/calculations.test.ts

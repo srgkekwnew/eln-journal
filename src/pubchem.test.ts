@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { compoundUrl, isValidCas, lookupCompoundByCas, propertiesUrl, structureUrl } from './pubchem';
+import {
+  compoundUrl,
+  isValidCas,
+  lookupCompoundByCas,
+  propertiesUrl,
+  structureUrl,
+} from './pubchem';
+import { DEFAULT_PUBCHEM_TRANSPORT } from './pubchemTransport';
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -27,15 +34,32 @@ describe('isValidCas', () => {
 });
 
 describe('URL', () => {
-  it('строит адрес свойств через прокси', () => {
-    expect(propertiesUrl('50-78-2')).toBe(
+  it('в dev-режиме строит адрес свойств через прокси', () => {
+    expect(propertiesUrl('50-78-2', 'proxy')).toBe(
       '/pubchem/compound/name/50-78-2/property/MolecularFormula,MolecularWeight/JSON',
     );
   });
 
-  it('строит адрес 2D-структуры по CID', () => {
-    expect(structureUrl(2244)).toBe(
+  it('в production строит абсолютный адрес свойств PubChem', () => {
+    expect(propertiesUrl('50-78-2', 'direct')).toBe(
+      'https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/50-78-2/property/MolecularFormula,MolecularWeight/JSON',
+    );
+  });
+
+  it('по умолчанию в тестах (как в dev) использует прокси', () => {
+    expect(DEFAULT_PUBCHEM_TRANSPORT).toBe('proxy');
+    expect(propertiesUrl('50-78-2')).toMatch(/^\/pubchem\//);
+  });
+
+  it('строит адрес 2D-структуры по CID через прокси', () => {
+    expect(structureUrl(2244, 300, 'proxy')).toBe(
       '/pubchem/compound/cid/2244/PNG?record_type=2d&image_size=300x300',
+    );
+  });
+
+  it('в production строит абсолютный адрес 2D-структуры', () => {
+    expect(structureUrl(2244, 150, 'direct')).toBe(
+      'https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2244/PNG?record_type=2d&image_size=150x150',
     );
   });
 
@@ -63,6 +87,25 @@ describe('lookupCompoundByCas', () => {
       status: 'ok',
       compound: { cid: 2244, formula: 'C9H8O4', molarMass: 180.16 },
     });
+  });
+
+  it('в production-режиме запрашивает PubChem напрямую', async () => {
+    const fetchMock = vi.fn(async (_url: string) =>
+      jsonResponse({
+        PropertyTable: {
+          Properties: [{ CID: 2244, MolecularFormula: 'C9H8O4', MolecularWeight: '180.16' }],
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await lookupCompoundByCas('50-78-2', undefined, 'direct');
+
+    expect(result.status).toBe('ok');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      'https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/50-78-2/property/MolecularFormula,MolecularWeight/JSON',
+    );
   });
 
   it('сообщает, что вещество не найдено', async () => {

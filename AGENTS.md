@@ -23,7 +23,7 @@
 - Стилизация — только токенами из `DESIGN.md` через Tailwind-тему (`src/index.css`); сторонние цвета и произвольные тени не вводить.
 - Вычисляемые величины (моли, теоретический выход, %) не хранятся — считаются на лету.
 - Хранение: **Supabase** — PostgreSQL (`experiments`, `reagents`, `products`, `attachments`), Auth и приватный Storage-бакет `attachments`; `localStorage` — только тема `eln.v1.theme`.
-- PubChem PUG REST и PUG View — через прокси Vite, без API-ключа.
+- PubChem PUG REST и PUG View — без API-ключа: dev-сервер ходит через прокси Vite, production-сборка (GitHub Pages) — напрямую, PubChem разрешает CORS (`Access-Control-Allow-Origin: *`).
 
 ## Карта модулей (куда идти за правкой)
 
@@ -38,7 +38,7 @@
 | Расчёты: `n`, лимитирующий, теоретический выход, % | [`src/calculations.ts`](./src/calculations.ts) |
 | Правила валидации полей | [`src/validation.ts`](./src/validation.ts) |
 | Поиск, фильтр, сортировка | [`src/search.ts`](./src/search.ts) |
-| PubChem (CAS → формула, `M`, `CID`) и GHS | [`src/pubchem.ts`](./src/pubchem.ts), [`src/ghs.ts`](./src/ghs.ts) |
+| PubChem (CAS → формула, `M`, `CID`), GHS и выбор транспорта | [`src/pubchem.ts`](./src/pubchem.ts), [`src/ghs.ts`](./src/ghs.ts), [`src/pubchemTransport.ts`](./src/pubchemTransport.ts) |
 | Офлайн-молярная масса по формуле | [`src/molarMass.ts`](./src/molarMass.ts), [`src/elements.ts`](./src/elements.ts) |
 | Тема | [`src/theme.ts`](./src/theme.ts) |
 | Модальное окно структуры | [`src/components/StructureDialog.tsx`](./src/components/StructureDialog.tsx), [`src/components/ui/dialog.tsx`](./src/components/ui/dialog.tsx) |
@@ -70,7 +70,7 @@
 
 **Файлы.** Бакет `attachments` приватный, путь `<user_id>/<experiment_id>/<attachment_id>`. Загрузка: файл в Storage → строка в `attachments`; при ошибке вставки объект удаляется. Вложения доступны **после первого сохранения** записи, потому что `attachments.experiment_id` обязателен. Для файла продукта сначала вызывается `ensureProduct`. Файл ≤ 25 МБ.
 
-**PubChem.** Запросы идут только через прокси Vite, префиксы не пересекаются: `/pubchem` → `/rest/pug`, `/pugview` → `/rest/pug_view`, `/ghs-img` → `/images`. В записи хранится только `pubchemCid`; картинка и GHS перезапрашиваются. Ошибки сети/таймаут не должны ломать ввод: ручная формула и молярная масса важнее подставленных. Таймаут 8 с (`AbortController`).
+**PubChem.** В dev-сервере запросы идут через прокси Vite, префиксы не пересекаются: `/pubchem` → `/rest/pug`, `/pugview` → `/rest/pug_view`, `/ghs-img` → `/images`. В production-сборке прокси нет, поэтому запросы идут напрямую на `pubchem.ncbi.nlm.nih.gov`: сервис присылает `Access-Control-Allow-Origin: *`. Транспорт выбирается в [`src/pubchemTransport.ts`](./src/pubchemTransport.ts) по `import.meta.env.PROD`; в тестах и dev-сервере это `proxy`, в `vite build` — `direct`. В записи хранится только `pubchemCid`; картинка и GHS перезапрашиваются. Ошибки сети/таймаут не должны ломать ввод: ручная формула и молярная масса важнее подставленных. Таймаут 8 с (`AbortController`).
 
 **Расчёты.** Стехиометрия 1:1, коэффициенты не учитываются. Лимитирующий — минимальный эквивалент среди не-катализаторов; если эквивалентов нет — минимальные моли. Выход > 100 % — ошибка ввода, кнопка «Сохранить» блокируется.
 
@@ -80,7 +80,7 @@
 
 ## Что проверять после доработки
 
-1. `.\run.cmd test` — все тесты зелёные (сейчас 139). Новую логику закрывать тестами в `*.test.ts` рядом с модулем.
+1. `.\run.cmd test` — все тесты зелёные (сейчас 146). Новую логику закрывать тестами в `*.test.ts` рядом с модулем.
 2. `.\run.cmd build` — `tsc --noEmit` без ошибок и успешная сборка.
 3. `.\run.cmd dev` — открыть `http://localhost:5173` и вручную пройти затронутый сценарий: войти, создать/сохранить запись, перезагрузить страницу (данные должны остаться), прикрепить и скачать файл, проверить дублирование/удаление, а также клик по миниатюре структуры.
 4. Отдельно проверить изоляцию: второй пользователь не видит записи первого (RLS).

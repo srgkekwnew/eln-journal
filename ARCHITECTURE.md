@@ -2,7 +2,7 @@
 
 > Документ описывает **фактическую** реализацию версии v1 + Supabase (этап F). Требования — в [`PRD.md`](./PRD.md), оформление — в [`DESIGN.md`](./DESIGN.md), правила работы агента — в [`AGENTS.md`](./AGENTS.md), подключение базы — в [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md).
 
-Версия документа: 28.11.2026. Соответствует состоянию кода: **139 тестов проходят**, `tsc --noEmit` без ошибок, `vite build` собирается.
+Версия документа: 28.11.2026. Соответствует состоянию кода: **146 тестов проходят**, `tsc --noEmit` без ошибок, `vite build` собирается.
 
 ---
 
@@ -17,7 +17,7 @@
 | **Интерфейс (React)** | Экраны, панели, таблица реагентов, формы, графики, состояния интерфейса | [`src/components/`](./src/components), корневой [`src/App.tsx`](./src/App.tsx), точка входа [`src/main.tsx`](./src/main.tsx) |
 | **Логика и расчёты** | Моли, лимитирующий реагент, теоретический и практический выход, валидация, поиск, нормализация, форматирование | [`src/calculations.ts`](./src/calculations.ts), [`src/validation.ts`](./src/validation.ts), [`src/search.ts`](./src/search.ts), [`src/format.ts`](./src/format.ts), [`src/inputs.ts`](./src/inputs.ts), [`src/molarMass.ts`](./src/molarMass.ts), [`src/formula.ts`](./src/formula.ts), [`src/stats.ts`](./src/stats.ts) |
 | **Доступ к данным** | Клиент Supabase, авторизация, CRUD экспериментов и дочерних таблиц, файлы в Storage | [`src/supabase.ts`](./src/supabase.ts), [`src/auth.ts`](./src/auth.ts), [`src/storage.ts`](./src/storage.ts), [`src/files.ts`](./src/files.ts) |
-| **Внешние данные** | PubChem PUG REST и PUG View через dev-прокси Vite | [`src/pubchem.ts`](./src/pubchem.ts), [`src/ghs.ts`](./src/ghs.ts), прокси в [`vite.config.ts`](./vite.config.ts) |
+| **Внешние данные** | PubChem PUG REST и PUG View: dev-сервер — через прокси Vite, production-сборка — напрямую (PubChem отдаёт `Access-Control-Allow-Origin: *`) | [`src/pubchem.ts`](./src/pubchem.ts), [`src/ghs.ts`](./src/ghs.ts), [`src/pubchemTransport.ts`](./src/pubchemTransport.ts), прокси в [`vite.config.ts`](./vite.config.ts) |
 
 Дополнительно:
 

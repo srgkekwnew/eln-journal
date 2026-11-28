@@ -1,3 +1,9 @@
+import {
+  DEFAULT_PUBCHEM_TRANSPORT,
+  PUBCHEM_ORIGIN,
+  type PubchemTransport,
+} from './pubchemTransport';
+
 export interface GhsPictogram {
   url: string;
   label: string;
@@ -29,16 +35,24 @@ interface SectionNode {
   }>;
 }
 
-export function ghsUrl(cid: number): string {
-  return `/pugview/data/compound/${cid}/JSON?heading=GHS+Classification`;
+/**
+ * Адрес GHS-классификации: через прокси Vite в dev-режиме или напрямую
+ * в production-сборке (PubChem отдаёт `Access-Control-Allow-Origin: *`).
+ */
+export function ghsUrl(cid: number, transport: PubchemTransport = DEFAULT_PUBCHEM_TRANSPORT): string {
+  const path = `/data/compound/${cid}/JSON?heading=GHS+Classification`;
+  return transport === 'direct' ? `${PUBCHEM_ORIGIN}/rest/pug_view${path}` : `/pugview${path}`;
 }
 
-/** PubChem отдаёт абсолютные ссылки на SVG — переводим их на наш прокси. */
-export function pictogramProxyUrl(url: string): string {
+/** PubChem отдаёт абсолютные ссылки на SVG — переводим их на наш прокси или оставляем абсолютными. */
+export function pictogramProxyUrl(
+  url: string,
+  transport: PubchemTransport = DEFAULT_PUBCHEM_TRANSPORT,
+): string {
   try {
-    const parsed = new URL(url, 'https://pubchem.ncbi.nlm.nih.gov');
-    const path = parsed.pathname.replace(/^\/images/, '');
-    return `/ghs-img${path}`;
+    const parsed = new URL(url, PUBCHEM_ORIGIN);
+    if (transport === 'direct') return `${PUBCHEM_ORIGIN}${parsed.pathname}`;
+    return `/ghs-img${parsed.pathname.replace(/^\/images/, '')}`;
   } catch {
     return url;
   }
@@ -100,9 +114,13 @@ export function parseGhs(payload: unknown): GhsInfo | null {
   };
 }
 
-export async function fetchGhs(cid: number, signal?: AbortSignal): Promise<GhsInfo | null> {
+export async function fetchGhs(
+  cid: number,
+  signal?: AbortSignal,
+  transport: PubchemTransport = DEFAULT_PUBCHEM_TRANSPORT,
+): Promise<GhsInfo | null> {
   try {
-    const response = await fetch(ghsUrl(cid), { signal });
+    const response = await fetch(ghsUrl(cid, transport), { signal });
     if (!response.ok) return null;
     return parseGhs(await response.json());
   } catch {

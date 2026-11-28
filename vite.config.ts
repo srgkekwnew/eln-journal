@@ -3,7 +3,7 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
-/** Прокси к PubChem: REST и PUG View, чтобы обойти CORS. */
+/** Прокси к PubChem для dev-сервера: REST и PUG View, чтобы не зависеть от CORS. */
 const pubchemProxy = {
   '/pugview': {
     target: 'https://pubchem.ncbi.nlm.nih.gov',
@@ -23,6 +23,10 @@ const pubchemProxy = {
 };
 
 export default defineConfig({
+  // GitHub Pages публикует проект по адресу https://<user>.github.io/eln-journal/,
+  // поэтому все пути к скриптам и стилям должны начинаться с /eln-journal/.
+  // Локально dev и preview тоже открываются по этому адресу, а не с корня.
+  base: '/eln-journal/',
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
@@ -31,11 +35,13 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // Прокси нужен только dev-серверу. Production-сборка (GitHub Pages и
+    // локальный `vite preview`) ходит в PubChem напрямую: сервис отдаёт
+    // Access-Control-Allow-Origin: *, см. src/pubchemTransport.ts.
     proxy: pubchemProxy,
   },
   preview: {
     port: 4173,
-    proxy: pubchemProxy,
   },
   build: {
     rolldownOptions: {

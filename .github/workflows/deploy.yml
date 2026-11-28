@@ -1,0 +1,104 @@
+# Сборка и публикация «Электронного лабораторного журнала» на GitHub Pages.
+#
+# Как это работает:
+#   push в main  ->  установка зависимостей  ->  тесты  ->  сборка dist  ->  публикация.
+# Приложение статическое: бэкенд — Supabase, собственный сервер не нужен.
+#
+# Перед первым запуском:
+#   1) Settings -> Secrets and variables -> Actions: добавить VITE_SUPABASE_URL и
+#      VITE_SUPABASE_ANON_KEY (см. DEPLOY.md).
+#   2) Settings -> Pages -> Build and deployment -> Source: GitHub Actions.
+#
+name: Deploy to GitHub Pages
+
+on:
+  # Каждый пуш в main запускает проверку и публикацию.
+  push:
+    branches: [main]
+  # Кнопка ручного запуска во вкладке Actions (пригодится после смены секретов).
+  workflow_dispatch:
+
+# Права токена GITHUB_TOKEN: читать репозиторий, публиковать Pages,
+# подтверждать публикацию через OIDC. Ничего больше этому процессу не нужно.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Одновременно выполняется только одна публикация. Идущую публикацию
+# не отменяем — пусть текущая версия доедет до сайта, следующая встанет в очередь.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Тесты и сборка
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout кода
+        uses: actions/checkout@v7
+
+      - name: Установка pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          # Та же мажорная версия pnpm, что и локально (11.x), иначе pnpm-lock.yaml
+          # может требоваться пересборка.
+          version: 11
+
+      - name: Установка Node.js
+        uses: actions/setup-node@v7
+        with:
+          # Локально проект проверен на Node 24; Vite 8 требует Node >= 22.12.
+          node-version: 24
+          # Кеш store pnpm между запусками: установка зависимостей быстрее.
+          cache: pnpm
+
+      - name: Установка зависимостей
+        run: pnpm install --frozen-lockfile
+
+      - name: Тесты
+        run: pnpm test
+
+      # Без секретов сборка формально пройдёт, но сайт откроется с ошибкой
+      # «Не настроено подключение к Supabase». Лучше упасть сразу и понятно.
+      - name: Проверка секретов Supabase
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_ANON_KEY" ]; then
+            echo "::error::Не заданы секреты VITE_SUPABASE_URL и VITE_SUPABASE_ANON_KEY. Settings -> Secrets and variables -> Actions -> New repository secret (см. DEPLOY.md)."
+            exit 1
+          fi
+
+      # Vite встраивает значения в бандл на этапе сборки, поэтому переменные
+      # передаются именно сюда. Секретный ключ Supabase (service_role) не нужен:
+      # публичный anon/publishable ключ безопасен, доступ ограничивает RLS.
+      - name: Сборка
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: pnpm build
+
+      - name: Настройка GitHub Pages
+        uses: actions/configure-pages@v6
+
+      - name: Загрузка dist как артефакта Pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    name: Публикация
+    needs: build
+    runs-on: ubuntu-latest
+    # environment даёт ссылку на сайт прямо в интерфейсе Actions и в разделе
+    # Deployments; здесь же потом можно включить защиту окружения.
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Деплой на GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

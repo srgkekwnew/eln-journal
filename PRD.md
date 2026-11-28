@@ -206,7 +206,7 @@ CRUD записей с подтверждением удаления; поля �
 - Шаблоны опытов, теги, проекты, привязка к оборудованию.
 - Импорт из внешних баз, OCR спектров, предпросмотр изображений в редакторе.
 - Сложная мобильная вёрстка.
-- Production-хостинг и собственный прокси к PubChem (v1 — локально).
+- Собственный прокси к PubChem: не нужен — production-сборка обращается к PubChem напрямую, сервис разрешает CORS.
 - Локальное кэширование картинок структур (только `CID`, картинка грузится заново).
 
 ## 6. Хранение данных
@@ -230,9 +230,9 @@ CRUD записей с подтверждением удаления; поля �
 - **Supabase**: `@supabase/supabase-js`; PostgreSQL (PostgREST) для данных, Supabase Auth для входа, Supabase Storage для файлов. Адрес и публичный ключ — `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` из `.env.local`; клиент — `src/supabase.ts`.
 - **RLS** на всех четырёх таблицах: политики `SELECT/INSERT/UPDATE/DELETE` по `user_id = auth.uid()`; у роли `anon` прав нет.
 - Состояние — хуки React, без Redux/zustand; вычисляемые значения не хранятся.
-- Модули: `supabase.ts`, `types.ts`, `factory.ts`, `calculations.ts`, `validation.ts`, `storage.ts`, `files.ts`, `pubchem.ts`, `ghs.ts`, `molarMass.ts`, `formula.ts`, `search.ts`, `stats.ts`, `auth.ts`, `theme.ts`, `duplicate.ts`.
-- PubChem — через dev-прокси Vite: `/pubchem/*` → `/rest/pug/*`, `/pugview/*` → `/rest/pug_view/*`, `/ghs-img/*` → `/images/*`; без ключей и без зависимости от CORS.
-- Картинка структуры — `<img src="/pubchem/compound/cid/{cid}/PNG?record_type=2d&image_size=…">`, кэшируется браузером.
+- Модули: `supabase.ts`, `types.ts`, `factory.ts`, `calculations.ts`, `validation.ts`, `storage.ts`, `files.ts`, `pubchem.ts`, `pubchemTransport.ts`, `ghs.ts`, `molarMass.ts`, `formula.ts`, `search.ts`, `stats.ts`, `auth.ts`, `theme.ts`, `duplicate.ts`.
+- PubChem: в dev-сервере — через прокси Vite (`/pubchem/*` → `/rest/pug/*`, `/pugview/*` → `/rest/pug_view/*`, `/ghs-img/*` → `/images/*`); в production-сборке — напрямую на `https://pubchem.ncbi.nlm.nih.gov/...`, без ключей: сервис отдаёт `Access-Control-Allow-Origin: *`. Транспорт выбирает `src/pubchemTransport.ts` по `import.meta.env.PROD`.
+- Картинка структуры — `<img>`: в dev `/pubchem/compound/cid/{cid}/PNG?...`, в production — абсолютный адрес PubChem; кэшируется браузером.
 - Тесты: **Vitest** — расчёты, валидация, PubChem, GHS, молярная масса, маппинг Supabase-строк, авторизация и ошибки, вложения, тема, статистика, поиск, модальное окно структуры, рендер. E2E нет.
 
 ## 8. Модель данных
@@ -342,7 +342,7 @@ interface AttachmentMeta {
 
 **GHS-классификация:**
 
-- после успешного поиска по CAS дополнительно запрашивается `GET /rest/pug_view/data/compound/{cid}/JSON?heading=GHS+Classification` (через прокси Vite);
+- после успешного поиска по CAS дополнительно запрашивается `GET /rest/pug_view/data/compound/{cid}/JSON?heading=GHS+Classification` (в dev-сервере через прокси Vite, в production — напрямую);
 - в строке реагента показываются только **пиктограммы опасности**; полный текст и H-фразы (до трёх) видны в тултипе при наведении или фокусе;
 - если классификации нет или сервис недоступен, ничего не отображается — ошибок в интерфейсе нет;
 - GHS-данные не сохраняются в запись: они перезапрашиваются при новом поиске по CAS.
@@ -437,7 +437,7 @@ interface AttachmentMeta {
 - Эквивалент — вводимое молярное соотношение; отдельного «опорного» реагента в v1 нет.
 - Лимитирующий реагент — по правилу §9; катализаторы исключены.
 - Стехиометрия 1:1 (лимитирующий → продукт); коэффициенты уравнения — вне v1.
-- PubChem используется через прокси dev-сервера, без ключа; SciFinder не используется (нет открытого бесплатного API).
+- PubChem используется без ключа: dev-сервер ходит через прокси Vite, production-сборка — напрямую (CORS разрешён); SciFinder не используется (нет открытого бесплатного API).
 - Структуры не хранятся в журнале; при отсутствии сети картинки и GHS не отображаются, но введённые вручную данные сохраняются в Supabase.
 - Молярная масса может быть посчитана офлайн по формуле: это приближение по атомным весам, при необходимости значение правится вручную.
 - Файлы ≤ 25 МБ, хранятся в приватном бакете Supabase Storage; бэкап и экспорт — вне v1.
@@ -446,7 +446,7 @@ interface AttachmentMeta {
 ## 16. Состояние реализации
 
 - Все функции §4 реализованы; нереализованное перечислено в §5.
-- **139 тестов Vitest проходят**; `tsc --noEmit` без ошибок; `vite build` собирается.
+- **146 тестов Vitest проходят**; `tsc --noEmit` без ошибок; `vite build` собирается.
 - Этап F (Supabase) реализован: PostgreSQL + RLS, Supabase Auth, Supabase Storage; mock-вход и `localStorage`/`IndexedDB` для данных удалены.
 - Проверка вручную — по списку §13; запуск — `.\run.cmd dev`, сборка — `.\run.cmd build`, тесты — `.\run.cmd test`, предпросмотр — `.\run.cmd preview`.
 - Устройство, хранение и расхождения с этим PRD — в [`ARCHITECTURE.md`](./ARCHITECTURE.md).

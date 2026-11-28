@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { ghsSummary, ghsUrl, parseGhs, pictogramProxyUrl } from './ghs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fetchGhs, ghsSummary, ghsUrl, parseGhs, pictogramProxyUrl } from './ghs';
+import { DEFAULT_PUBCHEM_TRANSPORT } from './pubchemTransport';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 const payload = {
   Record: {
@@ -102,13 +108,48 @@ describe('ghsSummary', () => {
 });
 
 describe('URL', () => {
-  it('строит адрес GHS через прокси', () => {
-    expect(ghsUrl(2244)).toBe('/pugview/data/compound/2244/JSON?heading=GHS+Classification');
+  it('в dev-режиме строит адрес GHS через прокси', () => {
+    expect(ghsUrl(2244, 'proxy')).toBe(
+      '/pugview/data/compound/2244/JSON?heading=GHS+Classification',
+    );
+    expect(DEFAULT_PUBCHEM_TRANSPORT).toBe('proxy');
+  });
+
+  it('в production строит абсолютный адрес PUG View', () => {
+    expect(ghsUrl(2244, 'direct')).toBe(
+      'https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/2244/JSON?heading=GHS+Classification',
+    );
   });
 
   it('переводит картинку пиктограммы на прокси', () => {
     expect(
-      pictogramProxyUrl('https://pubchem.ncbi.nlm.nih.gov/images/ghs/GHS07.svg'),
+      pictogramProxyUrl('https://pubchem.ncbi.nlm.nih.gov/images/ghs/GHS07.svg', 'proxy'),
     ).toBe('/ghs-img/ghs/GHS07.svg');
+  });
+
+  it('в production оставляет картинку пиктограммы абсолютной', () => {
+    expect(
+      pictogramProxyUrl('https://pubchem.ncbi.nlm.nih.gov/images/ghs/GHS07.svg', 'direct'),
+    ).toBe('https://pubchem.ncbi.nlm.nih.gov/images/ghs/GHS07.svg');
+  });
+});
+
+describe('fetchGhs', () => {
+  it('в production-режиме запрашивает PUG View напрямую', async () => {
+    const fetchMock = vi.fn(
+      async (_url: string) =>
+        new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const info = await fetchGhs(2244, undefined, 'direct');
+
+    expect(info?.signal).toBe('Danger');
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      'https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/2244/JSON?heading=GHS+Classification',
+    );
   });
 });
